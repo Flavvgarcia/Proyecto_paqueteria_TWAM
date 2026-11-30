@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vista del repartidor</title>
+  <!-- Leaflet (mapas), igual que en index.html: con integrity para que nadie lo cambie en la CDN. -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+        integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+          integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <style>
+    :root {
+      --fondo: #f3f5f8;
+      --tarjeta: #ffffff;
+      --texto: #1b2430;
+      --suave: #5f6b7a;
+      --borde: #dde3ea;
+      --acento: #1f6feb;
+      --acento-suave: #e8f0fe;
+      --ok: #137a3f;
+      --ok-suave: #e3f5ea;
+      --aviso: #9a5b00;
+      --aviso-suave: #fff3dc;
+      --error: #b42318;
+      --error-suave: #fde8e7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: var(--fondo);
+      color: var(--texto);
+      line-height: 1.45;
+    }
+    header {
+      background: #14213d;
+      color: #fff;
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    header h1 { margin: 0; font-size: 1.15rem; }
+    header p { margin: 0; font-size: .8rem; opacity: .75; }
+    header .acciones { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+    .boton-claro {
+      background: transparent;
+      border: 1px solid rgba(255, 255, 255, .35);
+      color: #fff;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font: inherit;
+      font-size: .8rem;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    main { max-width: 640px; margin: 16px auto; padding: 0 16px; display: grid; gap: 14px; }
+    .tarjeta {
+      background: var(--tarjeta);
+      border: 1px solid var(--borde);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .tarjeta h2 { margin: 0 0 10px; font-size: 1rem; }
+    .vacio { color: var(--suave); margin: 0; }
+    label { display: flex; flex-direction: column; gap: 4px; font-size: .85rem; font-weight: 600; margin-bottom: 12px; }
+    input, select {
+      font: inherit;
+      font-weight: 400;
+      padding: 10px 12px;
+      border: 1px solid var(--borde);
+      border-radius: 8px;
+      background: #fff;
+      color: var(--texto);
+      width: 100%;
+    }
+    input:focus, select:focus { outline: 2px solid var(--acento-suave); border-color: var(--acento); }
+    .boton {
+      width: 100%;
+      background: var(--acento);
+      color: #fff;
+      border: 0;
+      border-radius: 10px;
+      padding: 14px;
+      font: inherit;
+      font-weight: 700;
+      font-size: 1rem;
+      cursor: pointer;
+    }
+    .boton.entregar { background: var(--ok); }
+    .boton.confirmar { background: #0b5a2d; outline: 3px solid var(--ok-suave); }
+    .boton:disabled { opacity: .6; cursor: wait; }
+    .enlace { background: none; border: 0; padding: 0; color: var(--acento); font: inherit; font-size: .85rem; cursor: pointer; text-decoration: underline; }
+
+    .fila { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+    .insignia { white-space: nowrap; font-size: .76rem; padding: 3px 9px; border-radius: 999px; background: var(--acento-suave); color: var(--acento); }
+    .insignia.aviso { background: var(--aviso-suave); color: var(--aviso); }
+    .insignia.error { background: var(--error-suave); color: var(--error); }
+    .insignia.ok { background: var(--ok-suave); color: var(--ok); }
+    .insignia.motor-ors { background: #eef2ff; color: #3730a3; }
+    .insignia.motor-dijkstra { background: #f3e8ff; color: #6b21a8; }
+
+    /* Vehículo */
+    .vehiculo { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .vehiculo .clave { font-size: 1.4rem; font-weight: 700; }
+    .vehiculo .tipo { color: var(--suave); text-transform: capitalize; }
+    .ocupacion { font-size: .82rem; color: var(--suave); margin: 6px 0 0; }
+
+    /* Siguiente parada */
+    .siguiente .folio { font-size: 1.6rem; font-weight: 700; letter-spacing: .04em; margin: 0; }
+    .numeros { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+    .numeros div { background: var(--fondo); border-radius: 8px; padding: 8px 10px; }
+    .numeros b { display: block; font-size: 1.25rem; }
+    .numeros span { font-size: .75rem; color: var(--suave); }
+    .nota { font-size: .8rem; color: var(--suave); margin: 8px 0 0; }
+
+    /* Interruptor ORS / Dijkstra (igual que en index.html) */
+    .motor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: .85rem; margin-top: 10px; }
+    .interruptor { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; flex-direction: row; margin: 0; font-weight: 500; }
+    .interruptor input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+    .interruptor i { width: 38px; height: 22px; border-radius: 999px; background: #c7d0db; position: relative; transition: background .15s; flex: none; }
+    .interruptor i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; }
+    .interruptor input:checked + i { background: #7c3aed; }
+    .interruptor input:checked + i::after { transform: translateX(16px); }
+    .interruptor input:focus-visible + i { outline: 2px solid var(--acento); outline-offset: 2px; }
+
+    /* Mapa */
+    .mapa { height: 320px; border: 1px solid var(--borde); border-radius: 10px; }
+    .leyenda-mapa { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 6px; font-size: .75rem; color: var(--suave); }
+    .leyenda-mapa i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+    .num-marcador {
+      width: 26px; height: 26px; border-radius: 50%;
+      background: #b42318; color: #fff; border: 2px solid #fff;
+      display: grid; place-items: center; font-size: .8rem; font-weight: 700;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+    }
+    .num-marcador.despues { background: #5f6b7a; }
+
+    /* Recorrido */
+    ol.recorrido { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+    ol.recorrido li { display: grid; grid-template-columns: 30px 1fr auto; gap: 10px; align-items: center;
+                      padding: 8px 10px; border: 1px solid var(--borde); border-radius: 8px; }
+    ol.recorrido li.actual { border-color: var(--ok); background: var(--ok-suave); }
+    ol.recorrido .n { width: 26px; height: 26px; border-radius: 50%; background: #5f6b7a; color: #fff;
+                      display: grid; place-items: center; font-size: .8rem; font-weight: 700; }
+    ol.recorrido li.actual .n { background: #b42318; }
+    ol.recorrido .eta { font-size: .8rem; color: var(--suave); text-align: right; }
+    ol.recorrido code { font-weight: 600; }
+
+    .toast {
+      position: fixed; left: 16px; right: 16px; bottom: 16px; margin: 0 auto; max-width: 480px;
+      background: #14213d; color: #fff; padding: 12px 16px; border-radius: 10px;
+      border-left: 4px solid #4ade80; opacity: 0; transform: translateY(8px);
+      transition: opacity .2s, transform .2s; pointer-events: none; z-index: 1000;
+    }
+    .toast.visible { opacity: 1; transform: translateY(0); }
+    .toast.mal { border-left-color: #f87171; }
+    @media (prefers-reduced-motion: reduce) { .toast, .interruptor i, .interruptor i::after { transition: none; } }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Vista del repartidor</h1>
+      <p>Tus pedidos en el orden de entrega</p>
+    </div>
+    <div class="acciones">
+      <button class="boton-claro" id="btn-cambiar" type="button" hidden>Cambiar vehículo</button>
+      <button class="boton-claro" id="btn-salir" type="button" hidden>Salir</button>
+      <a class="boton-claro" href="index.html">← Plataforma</a>
+    </div>
+  </header>
+
+  <main>
+    <!-- 1) Entrar: clave de operador + vehículo -->
+    <section class="tarjeta" id="entrar" hidden>
+      <h2>¿Qué vehículo manejas?</h2>
+      <form id="form-entrar">
+        <label id="caja-clave">Clave de operador
+          <input type="password" id="clave" autocomplete="current-password" required>
+        </label>
+        <label>Vehículo
+          <select id="vehiculo" required><option value="">Cargando flota…</option></select>
+        </label>
+        <button class="boton" type="submit">Ver mi ruta</button>
+      </form>
+    </section>
+
+    <!-- 2) La ruta del vehículo -->
+    <section class="tarjeta" id="tarjeta-vehiculo" hidden></section>
+    <section class="tarjeta siguiente" id="tarjeta-siguiente" hidden aria-live="polite"></section>
+    <section class="tarjeta" id="tarjeta-mapa" hidden>
+      <div class="mapa" id="mapa" role="img" aria-label="Mapa del recorrido"></div>
+      <div class="leyenda-mapa">
+        <span><i style="background:#137a3f"></i>Dónde estás</span>
+        <span><i style="background:#b42318"></i>Siguiente parada</span>
+        <span><i style="background:#5f6b7a"></i>Después</span>
+        <span id="leyenda-tramo"></span>
+      </div>
+    </section>
+    <section class="tarjeta" id="tarjeta-recorrido" hidden>
+      <h2>Recorrido</h2>
+      <ol class="recorrido" id="recorrido"></ol>
+      <p class="nota">Los minutos y km de la lista se cuentan desde la salida del almacén.
+        Se actualiza sola cada 30 s; si se suman pedidos antes de salir, el orden puede cambiar.</p>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    // ---------- Utilidades (las mismas que en index.html) ----------
+    function esc(valor) {
+      const div = document.createElement("div");
+      div.textContent = valor == null ? "" : String(valor);
+      return div.innerHTML;
+    }
+    async function llamar(ruta, opciones) {
+      try {
+        const r = await fetch(ruta, opciones);
+        let cuerpo = null;
+        try { cuerpo = await r.json(); } catch (e) { /* sin JSON */ }
+        return { status: r.status, cuerpo };
+      } catch (e) {
+        return { status: 0, cuerpo: null };
+      }
+    }
+    let temporizadorToast;
+    function mostrarToast(mensaje, bien) {
+      const toast = document.getElementById("toast");
+      toast.textContent = mensaje;
+      toast.className = "toast visible" + (bien ? "" : " mal");
+      clearTimeout(temporizadorToast);
+      temporizadorToast = setTimeout(() => { toast.className = toast.className.replace(" visible", ""); }, 3500);
+    }
+    // Leer/guardar en el navegador sin tronar si no se puede (modo privado, etc.).
+    const guardado = {
+      leer(tipo, clave) { try { return window[tipo].getItem(clave); } catch (e) { return null; } },
+      poner(tipo, clave, valor) { try { valor == null ? window[tipo].removeItem(clave) : window[tipo].setItem(clave, valor); } catch (e) { /* nada */ } },
+    };
+
+    // La clave de operador es la MISMA que en la página principal (sessionStorage: se olvida
+    // al cerrar la pestaña). El vehículo se recuerda en este navegador (localStorage).
+    let clave = guardado.leer("sessionStorage", "claveOperador");
+    let vehiculo = guardado.leer("localStorage", "vehiculoRepartidor");
+    let motor = guardado.leer("localStorage", "motorRepartidor") || "dijkstra";
+    let datos = null;          // la última respuesta de /repartidor/<vehiculo>
+    let actualizando = null;   // el setInterval de la actualización automática
+
+    const TIPOS = { bicicleta: "Bicicleta", moto: "Moto", camioneta: "Camioneta", dron: "Dron" };
+    const ESTADO_VEHICULO = {
+      disponible: ["En el almacén, sin pedidos", "ok"],
+      apartado: ["Cargando: aún no sale", "aviso"],
+      en_ruta: ["En ruta", ""],
+      mantenimiento: ["En mantenimiento", "error"],
+    };
+    const PRIORIDADES = { normal: "normal", express: "express", mismo_dia: "mismo día" };
+    const FUENTES = { dijkstra: ["Dijkstra propio", "motor-dijkstra"], openrouteservice: ["ORS", "motor-ors"],
+                      estimado: ["estimado (línea recta)", "aviso"], linea_recta: ["vuelo en línea recta", ""] };
+
+    // ---------- 1) Entrar ----------
+    async function mostrarEntrar() {
+      pararActualizacion();
+      for (const id of ["tarjeta-vehiculo", "tarjeta-siguiente", "tarjeta-mapa", "tarjeta-recorrido"]) {
+        document.getElementById(id).hidden = true;
+      }
+      document.getElementById("btn-cambiar").hidden = true;
+      document.getElementById("btn-salir").hidden = !clave;
+      document.getElementById("entrar").hidden = false;
+      document.getElementById("caja-clave").hidden = !!clave;     // ya la escribió en esta pestaña
+      document.getElementById("clave").required = !clave;
+      // El inventario de la flota es público (GET /flota): sirve para llenar la lista.
+      const { status, cuerpo } = await llamar("/flota");
+      const lista = document.getElementById("vehiculo");
+      if (status !== 200 || !cuerpo) {
+        lista.innerHTML = '<option value="">No se pudo cargar la flota</option>';
+        return;
+      }
+      lista.innerHTML = '<option value="">Elige tu vehículo…</option>' + cuerpo.vehiculos.map((v) =>
+        '<option value="' + esc(v.clave) + '"' + (v.clave === vehiculo ? " selected" : "") + ">" +
+        esc(v.clave) + " · " + esc(TIPOS[v.tipo] || v.tipo) + " · " +
+        (v.paradas.length ? v.paradas.length + " pedido(s)" : "sin pedidos") + "</option>").join("");
+    }
+
+    document.getElementById("form-entrar").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const elegido = document.getElementById("vehiculo").value;
+      const escrita = document.getElementById("clave").value;
+      if (!clave && escrita) clave = escrita;
+      vehiculo = elegido;
+      const ok = await cargarRuta(true);
+      if (ok) {
+        guardado.poner("sessionStorage", "claveOperador", clave);
+        guardado.poner("localStorage", "vehiculoRepartidor", vehiculo);
+      }
+    });
+
+    document.getElementById("btn-cambiar").addEventListener("click", () => mostrarEntrar());
+    document.getElementById("btn-salir").addEventListener("click", () => {
+      clave = null;
+      guardado.poner("sessionStorage", "claveOperador", null);
+      document.getElementById("clave").value = "";
+      mostrarEntrar();
+    });
+
+    // ---------- 2) Cargar la ruta ----------
+    // Regresa true si se pudo. "avisar": mostrar los errores (al entrar) o callar (actualización automática).
+    async function cargarRuta(avisar) {
+      const { status, cuerpo } = await llamar("/repartidor/" + encodeURIComponent(vehiculo) + "?motor=" + motor,
+                                              { headers: { Authorization: "Bearer " + clave } });
+      if (status === 200 && cuerpo) {
+        datos = cuerpo;
+        pintar();
+        empezarActualizacion();
+        return true;
+      }
+      if (status === 401 || status === 403) {
+        clave = null;
+        guardado.poner("sessionStorage", "claveOperador", null);
+        mostrarToast("Clave de operador incorrecta", false);
+        mostrarEntrar();
+        return false;
+      }
+      if (avisar || status === 404) {
+        const mensajes = { 0: "Sin conexión con el gateway", 404: "No existe ese vehículo", 429: "Demasiadas peticiones; espera un momento",
+                           503: (cuerpo && cuerpo.error) || "Un servicio no responde" };
+        mostrarToast(mensajes[status] || (cuerpo && cuerpo.error) || "Error HTTP " + status, false);
+        if (status === 404) mostrarEntrar();
+      }
+      return false;
+    }
+
+    function empezarActualizacion() {
+      pararActualizacion();
+      // Cada 30 s, solo si la pestaña está a la vista (no gastar peticiones en segundo plano).
+      actualizando = setInterval(() => { if (!document.hidden) cargarRuta(false); }, 30000);
+    }
+    function pararActualizacion() {
+      if (actualizando) clearInterval(actualizando);
+      actualizando = null;
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && actualizando) cargarRuta(false);    // al volver a la pestaña
+    });
+
+    // ---------- 3) Pintar ----------
+    function pintar() {
+      document.getElementById("entrar").hidden = true;
+      document.getElementById("btn-cambiar").hidden = false;
+      document.getElementById("btn-salir").hidden = false;
+      const v = datos.vehiculo, o = datos.ocupacion;
+      const [textoEstado, claseEstado] = ESTADO_VEHICULO[v.estado] || [v.estado, ""];
+
+      // Vehículo + interruptor del motor
+      const tarjetaV = document.getElementById("tarjeta-vehiculo");
+      tarjetaV.hidden = false;
+      tarjetaV.innerHTML =
+        '<div class="vehiculo"><span class="clave">' + esc(v.clave) + '</span><span class="tipo">' + esc(TIPOS[v.tipo] || v.tipo) +
+        '</span><span class="insignia ' + claseEstado + '">' + esc(textoEstado) + "</span></div>" +
+        '<p class="ocupacion">' + o.pedidos + " de " + o.max_pedidos + " pedidos · " + o.kg + " de " + o.max_kg + " kg · " +
+        o.litros + " de " + o.max_litros + " L" + (datos.posicion.en_almacen ? " · estás en el almacén" : "") + "</p>" +
+        (v.tipo === "dron" ? "" :
+          '<div class="motor"><span>Calcular el tramo con</span><label class="interruptor"><span>ORS</span>' +
+          '<input type="checkbox" id="motor-dijkstra" role="switch" aria-label="Usar nuestro Dijkstra"' + (motor === "dijkstra" ? " checked" : "") + ">" +
+          '<i aria-hidden="true"></i><span>Dijkstra propio</span></label></div>');
+
+      const conDestino = datos.paradas.filter((p) => p.lat != null);
+      const siguiente = conDestino[0];
+      const tarjetaS = document.getElementById("tarjeta-siguiente");
+      tarjetaS.hidden = false;
+
+      if (!datos.paradas.length) {
+        tarjetaS.innerHTML = '<h2>Sin pedidos</h2><p class="vacio">No tienes entregas pendientes. ' +
+          "Cuando se te asigne un pedido aparecerá aquí.</p>";
+        document.getElementById("tarjeta-mapa").hidden = true;
+        document.getElementById("tarjeta-recorrido").hidden = true;
+        return;
+      }
+
+      // Siguiente parada + botón según el estado del vehículo
+      const t = datos.tramo;
+      const p = siguiente || datos.paradas[0];
+      const [textoFuente, claseFuente] = t ? (FUENTES[t.fuente] || [t.fuente, ""]) : ["sin trazo", "aviso"];
+      let boton = "";
+      if (v.estado === "apartado") {
+        boton = '<button class="boton" id="btn-salir-ruta" type="button">Salir a ruta con ' + datos.paradas.length + " pedido(s)</button>";
+      } else if (v.estado === "en_ruta" && p.estado === "en_camino") {
+        boton = '<button class="boton entregar" id="btn-entregar" type="button" data-folio="' + esc(p.folio) + '">Entregado ✓</button>';
+      }
+      tarjetaS.innerHTML =
+        "<h2>" + (v.estado === "en_ruta" ? "Siguiente parada" : "Primera parada") + " · " + p.orden + " de " + datos.paradas.length + "</h2>" +
+        '<p class="folio">' + esc(p.folio) + "</p>" +
+        '<div class="fila">' +
+          (p.prioridad ? '<span class="insignia' + (p.prioridad === "normal" ? "" : " aviso") + '">' + esc(PRIORIDADES[p.prioridad] || p.prioridad) + "</span>" : "") +
+          (p.fragil ? '<span class="insignia error">frágil</span>' : "") +
+          (p.refrigerado ? '<span class="insignia">refrigerado</span>' : "") +
+          (p.zona ? '<span class="insignia ok">' + esc(p.zona) + "</span>" : "") +
+          (p.total_mxn != null ? '<span class="insignia">$' + esc(p.total_mxn) + " MXN</span>" : "") +
+        "</div>" +
+        (t ? '<div class="numeros"><div><b>' + esc(t.km) + ' km</b><span>de donde estás</span></div>' +
+             "<div><b>" + esc(t.minutos) + ' min</b><span>aprox.</span></div></div>' : "") +
+        '<div class="fila"><span class="insignia ' + claseFuente + '">tramo con ' + esc(textoFuente) + "</span>" +
+          (p.peso_kg != null ? '<span class="insignia ok">' + esc(p.peso_kg) + " kg</span>" : "") + "</div>" +
+        (t && t.aviso ? '<p class="nota">' + esc(t.aviso) + "</p>" : "") +
+        (datos.nota ? '<p class="nota">' + esc(datos.nota) + "</p>" : "") +
+        boton +
+        (v.estado === "en_ruta" && p.estado !== "en_camino"
+          ? '<p class="nota">Este pedido está «' + esc(p.estado) + '»: pídele al operador que lo revise.</p>' : "");
+
+      // Recorrido (lista numerada)
+      document.getElementById("tarjeta-recorrido").hidden = false;
+      document.getElementById("recorrido").innerHTML = datos.paradas.map((q) =>
+        '<li class="' + (q === p ? "actual" : "") + '"><span class="n">' + q.orden + "</span>" +
+        "<span><code>" + esc(q.folio) + "</code> " + (q.fragil ? "· frágil " : "") + (q.prioridad && q.prioridad !== "normal" ? "· " + esc(PRIORIDADES[q.prioridad]) : "") + "</span>" +
+        '<span class="eta">' + (q.min_acumulado != null ? "~" + q.min_acumulado + " min<br>" : "") +
+        (q.km_acumulado != null ? Number(q.km_acumulado).toFixed(1) + " km" : "") + "</span></li>").join("");
+
+      dibujarMapa(conDestino, p);
+    }
+
+    // ---------- Mapa ----------
+    let mapa = null;
+    function dibujarMapa(paradas, actual) {
+      const tarjeta = document.getElementById("tarjeta-mapa");
+      if (!window.L || !paradas.length) { tarjeta.hidden = true; return; }
+      tarjeta.hidden = false;
+      if (mapa) mapa.remove();
+      mapa = L.map("mapa", { scrollWheelZoom: false });
+      L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+      }).addTo(mapa);
+
+      const aqui = [datos.posicion.lat, datos.posicion.lng];
+      const puntos = [aqui];
+      // El tramo de AHORA: por calle (sólido) o estimado (punteado).
+      const t = datos.tramo;
+      const porCalle = t && ["dijkstra", "openrouteservice"].includes(t.fuente);
+      const trazo = t && t.trazo && t.trazo.length ? t.trazo : [aqui, [actual.lat, actual.lng]];
+      L.polyline(trazo, { color: "#1f6feb", weight: 5, opacity: .9, dashArray: porCalle ? null : "6 8" }).addTo(mapa);
+      puntos.push(...trazo);
+      // Lo que sigue después: líneas punteadas grises entre paradas (solo el orden, no la calle).
+      const resto = paradas.slice(paradas.indexOf(actual)).map((q) => [q.lat, q.lng]);
+      if (resto.length > 1) L.polyline(resto, { color: "#5f6b7a", weight: 3, opacity: .7, dashArray: "4 8" }).addTo(mapa);
+
+      L.circleMarker(aqui, { radius: 8, color: "#fff", weight: 2, fillColor: "#137a3f", fillOpacity: 1 })
+        .bindTooltip(datos.posicion.en_almacen ? "Almacén (TecNM)" : "Tu última entrega").addTo(mapa);
+      for (const q of paradas) {
+        const icono = L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13],
+          html: '<div class="num-marcador' + (q === actual ? "" : " despues") + '">' + q.orden + "</div>" });
+        L.marker([q.lat, q.lng], { icon: icono, zIndexOffset: q === actual ? 1000 : 0 })
+          .bindTooltip("Parada " + q.orden + ": " + q.folio).addTo(mapa);
+        puntos.push([q.lat, q.lng]);
+      }
+      mapa.fitBounds(L.latLngBounds(puntos), { padding: [28, 28] });
+      document.getElementById("leyenda-tramo").textContent = porCalle
+        ? "── tramo por calle (" + (t.fuente === "dijkstra" ? "Dijkstra propio" : "ORS") + ")"
+        : "- - tramo estimado (línea recta)";
+    }
+
+    // ---------- 4) Acciones: salir a ruta, entregar, cambiar motor ----------
+    async function cambiarEstado(folio, estado) {
+      return llamar("/pedidos/" + encodeURIComponent(folio), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + clave },
+        body: JSON.stringify({ estado }),
+      });
+    }
+
+    let confirmando = null;   // "Entregado" pide un segundo toque (evita entregas por accidente)
+    document.querySelector("main").addEventListener("click", async (ev) => {
+      const boton = ev.target.closest("button");
+      if (!boton) return;
+
+      if (boton.id === "btn-salir-ruta") {
+        boton.disabled = true;
+        // Despachar UN pedido saca al vehículo completo (todos sus pedidos pasan a "en camino").
+        const { status, cuerpo } = await cambiarEstado(datos.paradas[0].folio, "en_camino");
+        if (status === 200) mostrarToast("¡En ruta! Salieron " + datos.paradas.length + " pedido(s)", true);
+        else mostrarToast((cuerpo && cuerpo.error) || "No se pudo salir a ruta (HTTP " + status + ")", false);
+        await cargarRuta(false);
+      }
+
+      if (boton.id === "btn-entregar") {
+        const folio = boton.dataset.folio;
+        if (confirmando !== folio) {           // primer toque: pedir confirmación
+          confirmando = folio;
+          boton.textContent = "Toca otra vez para confirmar la entrega de " + folio;
+          boton.classList.add("confirmar");
+          setTimeout(() => {
+            if (confirmando === folio && boton.isConnected) {
+              confirmando = null;
+              boton.textContent = "Entregado ✓";
+              boton.classList.remove("confirmar");
+            }
+          }, 4000);
+          return;
+        }
+        confirmando = null;
+        boton.disabled = true;
+        boton.textContent = "Guardando…";
+        const { status, cuerpo } = await cambiarEstado(folio, "entregado");
+        if (status === 200) {
+          const quedan = datos.paradas.length - 1;
+          mostrarToast("Pedido " + folio + " entregado" + (quedan ? " · quedan " + quedan : " · ¡terminaste! Regresa al almacén"), true);
+        } else {
+          mostrarToast((cuerpo && cuerpo.error) || "No se pudo marcar como entregado (HTTP " + status + ")", false);
+        }
+        await cargarRuta(false);
+      }
+    });
+
+    document.querySelector("main").addEventListener("change", (ev) => {
+      if (ev.target.id !== "motor-dijkstra") return;
+      motor = ev.target.checked ? "dijkstra" : "ors";
+      guardado.poner("localStorage", "motorRepartidor", motor);
+      cargarRuta(true);
+    });
+
+    // ---------- Arranque ----------
+    if (clave && vehiculo) {
+      cargarRuta(true).then((ok) => { if (!ok && clave) mostrarEntrar(); });
+    } else {
+      mostrarEntrar();
+    }
+  </script>
+</body>
+</html>
