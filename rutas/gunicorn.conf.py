@@ -6,3 +6,6 @@ workers = 2
 # lentas a ORS bloqueaban todo (hasta la salud). Con 8 hilos, cada worker atiende 8 a la vez.
 threads = 8
 timeout = 30     # ORS tiene 4 s de límite (y /recorrido lo llama dos veces); sobra
+# preload_app: el grafo de calles (decenas de miles de nodos) se carga UNA vez en el proceso
+# principal y los workers lo comparten, en vez de cargar una copia cada uno.
+preload_app = True

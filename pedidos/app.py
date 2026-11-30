@@ -102,6 +102,7 @@ EVENTO = """jsonb_build_object('estado', %s::text, 'fecha',
 COLUMNAS = """folio, medio, motivo, modelo, plan_b, estado, plan, historial, tarifa, vehiculo,
     paquete->'distancia_km' AS distancia_km, paquete->>'distancia_fuente' AS distancia_fuente,
     paquete->>'clima' AS clima, paquete->'clima_info' AS clima_info,
+    COALESCE(paquete->>'motor', 'ors') AS motor,
     to_char(creado_en AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD HH24:MI:SS') AS creado_en"""
 
 
@@ -213,11 +214,11 @@ def leer_json(r):
     return cuerpo if isinstance(cuerpo, dict) else {}
 
 
-def medir_distancia(destino):
+def medir_distancia(destino, motor="ors"):
     """Le pide a rutas los km por calle hasta el destino. Regresa (km, fuente, nota).
     Si rutas no responde, km = None. Si el destino es inválido, lanza DestinoInvalido."""
     try:
-        r = requests.post(f"{RUTAS_URL}/distancia", json={"destino": destino}, timeout=8,
+        r = requests.post(f"{RUTAS_URL}/distancia", json={"destino": destino, "motor": motor}, timeout=8,
                           headers=id_peticion.cabeceras())
     except requests.RequestException as e:
         return None, None, f"rutas NO respondió al medir la distancia ({type(e).__name__})"
@@ -228,7 +229,8 @@ def medir_distancia(destino):
     d = leer_json(r)
     if "km" not in d:
         return None, None, "rutas respondió algo inesperado al medir la distancia"
-    return d["km"], d["fuente"], f"rutas midió {d['km']} km por calle ({d['fuente']})"
+    return d["km"], d["fuente"], (f"rutas midió {d['km']} km por calle ({d['fuente']})"
+                                  + (f": {d['aviso']}" if d.get("aviso") else ""))
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +252,8 @@ def carga_de(paquete):
     """Lo que flota necesita para acomodar el pedido en un vehículo: cuánto pesa y ocupa,
     a dónde va (para agruparlo con otros de la zona) y si va solo (express)."""
     return {"kg": paquete.get("peso_kg", 0), "litros": paquete.get("volumen_l", 0),
-            "destino": paquete.get("destino"), "solo": paquete.get("prioridad") == "express"}
+            "destino": paquete.get("destino"), "solo": paquete.get("prioridad") == "express",
+            "motor": paquete.get("motor", "ors")}   # con qué ordena flota las paradas
 
 
 def apartar_vehiculo(folio, medios, paquete):
@@ -290,12 +293,13 @@ def consultar_clima(destino, hora):
     return d["clima"], info, f"clima pronosticó {d['clima']} para {d.get('hora')} ({d.get('fuente')})"
 
 
-def pedir_plan(medio, destino):
+def pedir_plan(medio, destino, motor="ors"):
     """Le pide a rutas el plan de entrega. Regresa (plan, nota). Si falla, plan = None."""
     if not destino:
         return None, "sin destino: no se calculó el plan"
     try:
-        r = requests.post(f"{RUTAS_URL}/plan", json={"medio": medio, "destino": destino}, timeout=8,
+        r = requests.post(f"{RUTAS_URL}/plan", json={"medio": medio, "destino": destino, "motor": motor},
+                          timeout=8,
                           headers=id_peticion.cabeceras())
     except requests.RequestException as e:
         return None, f"rutas NO respondió ({type(e).__name__}): pedido sin plan"
@@ -550,7 +554,7 @@ def crear():
     destino = paquete.get("destino")
     if destino:
         try:
-            km, fuente, nota = medir_distancia(destino)
+            km, fuente, nota = medir_distancia(destino, paquete["motor"])
         except DestinoInvalido as e:
             recorrido.append(f"rutas rechazó el destino: {e}")
             return jsonify({"servicio": "pedidos", "error": f"destino inválido: {e}",
@@ -593,7 +597,7 @@ def crear():
     recorrido.append(nota)
 
     # 3) Plan de entrega con rutas. Si falla, el pedido se crea igual, sin plan.
-    pedido["plan"], nota = pedir_plan(pedido["medio"], paquete.get("destino"))
+    pedido["plan"], nota = pedir_plan(pedido["medio"], paquete.get("destino"), paquete["motor"])
     recorrido.append(nota)
 
     # 3.5) Tarifa: con los km del plan (los del medio elegido); si no hay plan, con la distancia.

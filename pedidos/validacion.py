@@ -28,9 +28,10 @@ OPCIONES = {
     "clima": ["auto", "despejado", "lluvia", "viento_fuerte"],   # auto = lo consulta el servicio clima
     "trafico": ["bajo", "medio", "alto"],
     "modelo": ["arbol", "bosque", "red"],
+    "motor": ["ors", "dijkstra"],     # con qué se calculan distancias y rutas
 }
 # Opcionales: la distancia la mide rutas, el volumen se calcula, el modelo tiene default.
-OPCIONALES = {"distancia_km", "volumen_l", "modelo", "destino", "clima"}
+OPCIONALES = {"distancia_km", "volumen_l", "modelo", "destino", "clima", "motor"}
 
 
 def a_numero(valor):
@@ -101,6 +102,8 @@ def validar(paquete):
     # Clima: si no viene, se consulta el pronóstico (servicio clima).
     if paquete.get("clima") in (None, ""):
         limpio["clima"] = "auto"
+    if paquete.get("motor") in (None, ""):
+        limpio["motor"] = "ors"
 
     # Destino: si viene, lat y lng numéricos y en rango (rutas lo vuelve a revisar).
     if paquete.get("destino") is not None:

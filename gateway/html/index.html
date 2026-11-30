@@ -114,6 +114,21 @@
     input:focus, select:focus { outline: 2px solid var(--acento-suave); border-color: var(--acento); }
     .casilla { flex-direction: row; align-items: center; gap: 8px; font-weight: 500; }
     .casilla input { width: 16px; height: 16px; flex: none; }
+    /* Interruptor ORS / Dijkstra */
+    .motor { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: .85rem; }
+    .motor-titulo { font-weight: 600; }
+    .interruptor { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; flex-direction: row; }
+    .interruptor input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+    .interruptor i { position: relative; width: 40px; height: 22px; border-radius: 999px; background: var(--borde); transition: background .2s; flex: none; }
+    .interruptor i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .2s; }
+    .interruptor input:checked + i { background: var(--acento); }
+    .interruptor input:checked + i::after { transform: translateX(18px); }
+    .interruptor input:focus-visible + i { outline: 2px solid var(--acento); outline-offset: 2px; }
+    .interruptor span { color: var(--suave); }
+    .interruptor input:not(:checked) ~ span:first-of-type, .interruptor input:checked ~ span:last-of-type { color: var(--texto); font-weight: 600; }
+    .motor-nota { font-size: .78rem; color: var(--aviso); }
+    .insignia.motor-ors { background: #eef2ff; color: #3730a3; }
+    .insignia.motor-dijkstra { background: #f3e8ff; color: #6b21a8; }
     .doble { grid-column: span 2; }
     .plan {
       margin-top: 12px;
@@ -381,7 +396,16 @@
             <span class="dato-calculado">Sale del almacén (TecNM)</span>
             <label>Latitud <input name="destino_lat" type="number" step="any" min="-90" max="90" value="19.702423" required></label>
             <label>Longitud <input name="destino_lng" type="number" step="any" min="-180" max="180" value="-101.1923185" required></label>
-            <span></span>
+            <div class="motor">
+              <span class="motor-titulo">Motor de rutas</span>
+              <label class="interruptor">
+                <span>ORS</span>
+                <input type="checkbox" id="motor-dijkstra" role="switch" aria-label="Usar nuestro Dijkstra en lugar de ORS">
+                <i aria-hidden="true"></i>
+                <span>Dijkstra propio</span>
+              </label>
+              <span class="motor-nota" id="motor-nota"></span>
+            </div>
             <span class="dato-calculado">Distancia: se mide con la ruta real</span>
             <label>Hora de salida <input name="hora_salida" type="number" min="0" max="23" value="3" required></label>
             <label>Zona de destino
@@ -520,12 +544,12 @@
 
     function htmlMapa(id, plan) {
       if (!plan || !plan.trazo || !window.L) return "";  // sin trazo (pedidos viejos) o sin internet
-      const recta = plan.fuente !== "openrouteservice";
+      const recta = !["openrouteservice", "dijkstra"].includes(plan.fuente);
       return '<div class="mapa" id="' + id + '" role="img" aria-label="Mapa de la ruta de entrega"></div>' +
         '<div class="leyenda-mapa"><span><i style="background:' + COLOR.almacen + '"></i>Almacén</span>' +
         '<span><i style="background:' + COLOR.destino + '"></i>Destino</span>' +
         "<span>" + (recta ? "- - línea recta (" + esc(plan.fuente === "linea_recta" ? "vuelo del dron" : "ruta estimada") + ")"
-                          : "── ruta por calle (OpenRouteService)") + "</span></div>";
+                          : "── ruta por calle (" + (plan.fuente === "dijkstra" ? "Dijkstra propio" : "OpenRouteService") + ")") + "</span></div>";
     }
 
     // Se llama DESPUÉS de meter el HTML: Leaflet necesita que la caja ya exista en la página.
@@ -537,7 +561,7 @@
         maxZoom: 19,
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
       }).addTo(mapa);
-      const recta = plan.fuente !== "openrouteservice";
+      const recta = !["openrouteservice", "dijkstra"].includes(plan.fuente);
       const linea = L.polyline(plan.trazo, { color: COLOR.ruta, weight: 4, opacity: .85,
                                              dashArray: recta ? "6 8" : null }).addTo(mapa);
       const inicio = plan.origen ? [plan.origen.lat, plan.origen.lng] : plan.trazo[0];
@@ -571,6 +595,26 @@
         "</table></details>";
     }
 
+    // ---------- Motor de rutas (ORS o nuestro Dijkstra) ----------
+    // El interruptor se recuerda en este navegador (si se puede).
+    const interruptorMotor = document.getElementById("motor-dijkstra");
+    try { interruptorMotor.checked = localStorage.getItem("motor") === "dijkstra"; } catch (e) { /* sin almacenamiento */ }
+    interruptorMotor.addEventListener("change", () => {
+      try { localStorage.setItem("motor", interruptorMotor.checked ? "dijkstra" : "ors"); } catch (e) { /* nada */ }
+    });
+    // Etiqueta con lo que DE VERDAD se usó (distancia y plan), no solo lo que se pidió.
+    function htmlMotor(c) {
+      const usados = [c.distancia_fuente, c.plan && c.plan.fuente].filter((f) => f === "openrouteservice" || f === "dijkstra");
+      const nombre = { openrouteservice: "ORS", dijkstra: "Dijkstra" };
+      if (!usados.length) return '<span class="insignia aviso">calculado sin mapa (estimado)</span>';
+      const unicos = [...new Set(usados)];
+      const clase = unicos.length === 1 && unicos[0] === "dijkstra" ? "motor-dijkstra" : "motor-ors";
+      let texto = "creado con " + unicos.map((f) => nombre[f]).join(" + ");
+      if (c.motor === "dijkstra" && !unicos.includes("dijkstra")) texto += " (no había mapa para Dijkstra)";
+      if (c.motor === "ors" && unicos.includes("dijkstra")) texto += " (ORS falló)";
+      return '<span class="insignia ' + clase + '">' + esc(texto) + "</span>";
+    }
+
     // Clima con el que decidió el modelo y de dónde salió.
     const CLIMAS = { despejado: "despejado", lluvia: "lluvia", viento_fuerte: "viento fuerte" };
     function textoClima(clima, info) {
@@ -590,7 +634,8 @@
     // Distancia con la que decidió el modelo y de dónde salió.
     function htmlDistancia(km, fuente) {
       if (km == null) return "";
-      const fuentes = { openrouteservice: "ruta real", estimado: "estimada", manual: "escrita a mano" };
+      const fuentes = { openrouteservice: "ruta real", dijkstra: "ruta real · Dijkstra propio",
+                        estimado: "estimada", manual: "escrita a mano" };
       return '<p class="detalle">Distancia usada por el modelo: <b>' + esc(km) + " km</b> (" +
         esc(fuentes[fuente] || fuente) + ")</p>";
     }
@@ -602,6 +647,7 @@
       }
       const fuentes = {
         openrouteservice: '<span class="insignia ok">ruta real · OpenRouteService</span>',
+        dijkstra: '<span class="insignia ok">ruta real · Dijkstra propio</span>',
         linea_recta: '<span class="insignia">línea recta</span>',
         estimado: '<span class="insignia aviso">estimado</span>',
       };
@@ -632,6 +678,7 @@
       datos.fragil = fd.has("fragil") ? 1 : 0;
       datos.refrigerado = fd.has("refrigerado") ? 1 : 0;
       datos.volumen_l = calcularVolumen();
+      datos.motor = document.getElementById("motor-dijkstra").checked ? "dijkstra" : "ors";
       // El destino viaja como {lat, lng}; rutas lo usa para el plan.
       datos.destino = { lat: Number(datos.destino_lat), lng: Number(datos.destino_lng) };
       delete datos.destino_lat;
@@ -695,6 +742,7 @@
         }
         if (c.plan_b) insignias.push('<span class="insignia error">plan B</span>');
         if (c.repetido) insignias.push('<span class="insignia aviso">repetido: no se creó otro pedido</span>');
+        insignias.push(htmlMotor(c));
         insignias.push(c.vehiculo ? '<span class="insignia ok">vehículo ' + esc(c.vehiculo) + textoParada(c.parada) + "</span>"
                                   : '<span class="insignia aviso">sin vehículo: se asigna al despachar</span>');
         html += '<p class="vacio">Folio <span class="folio">' + esc(c.folio) + "</span></p>";
@@ -761,6 +809,7 @@
         "<dt>Registrado</dt><dd>" + esc(c.creado_en) + "</dd>" +
         "<dt>Motivo</dt><dd>" + esc(c.motivo) + "</dd>" +
         "<dt>Vehículo</dt><dd>" + (c.vehiculo ? "<b>" + esc(c.vehiculo) + "</b>" + esc(textoParada(c.parada, true)) : "sin asignar (se asigna al despachar)") + "</dd>" +
+        "<dt>Motor</dt><dd>" + htmlMotor(c) + "</dd>" +
         "<dt>Clima</dt><dd>" + textoClima(c.clima, c.clima_info) + "</dd>" +
         "<dt>Tarifa</dt><dd>" + (c.tarifa ? "<b>$" + esc(c.tarifa.total) + " " + esc(c.tarifa.moneda) + "</b>" : "—") + "</dd>" +
         "</dl>" + htmlDistancia(c.distancia_km, c.distancia_fuente) + htmlPlan(c.plan) +
@@ -973,6 +1022,10 @@
       // Todas las consultas a la vez; se espera a que terminen todas.
       const resultados = await Promise.all(servicios.map((s) => llamar("/salud/" + s)));
       const caidos = [];
+      // ¿rutas tiene el mapa de calles? Si no, avisar junto al interruptor de Dijkstra.
+      const saludRutas = resultados[servicios.indexOf("rutas")].cuerpo;
+      document.getElementById("motor-nota").textContent =
+        saludRutas && saludRutas.grafo === "no descargado" ? "Sin mapa de calles descargado: Dijkstra usará ORS" : "";
       servicios.forEach((s, i) => {
         const vivo = resultados[i].status === 200;
         const pastilla = document.getElementById("salud-" + s);

@@ -155,7 +155,7 @@ def cabe(tipo, ocupado, kg, litros):
             and ocupado["n"] + 1 <= cap_n)
 
 
-def reordenar(vehiculo_id):
+def reordenar(vehiculo_id, motor="ors"):
     """Le pide a rutas el mejor orden de TODAS las paradas del vehículo y su hora estimada.
     Si rutas no responde, se queda el orden de la inserción (sin hora estimada)."""
     with conectar() as conn:
@@ -166,7 +166,7 @@ def reordenar(vehiculo_id):
         return None
     try:
         r = requests.post(f"{RUTAS_URL}/recorrido", timeout=10, headers=id_peticion.cabeceras(),
-                          json={"medio": v["tipo"],
+                          json={"medio": v["tipo"], "motor": motor,
                                 "paradas": [{"id": p["folio"], "lat": p["lat"], "lng": p["lng"]} for p in ps]})
         datos = r.json() if r.status_code == 200 else {}
     except (requests.RequestException, ValueError):
@@ -373,7 +373,7 @@ def asignar():
 
     # Ya guardado: ahora se reordenan TODAS las paradas del vehículo (fuera de la transacción:
     # no se tiene bloqueada la base mientras se espera a rutas).
-    nota = reordenar(vehiculo_id)
+    nota = reordenar(vehiculo_id, datos.get("motor") if datos.get("motor") in ("ors", "dijkstra") else "ors")
     with conectar() as conn:
         p = parada_de(conn, folio)
     return jsonify(respuesta_parada(p, cambio_de_medio=p["tipo"] != medios[0], orden_ruta=nota, **info)), 201
