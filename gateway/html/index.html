@@ -263,6 +263,8 @@
     .leyenda-flota { display: flex; flex-wrap: wrap; gap: 12px; font-size: .75rem; color: var(--suave); margin-bottom: 4px; }
     .leyenda-flota i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
     #flota table { margin-top: 10px; }
+    #flota td.carga { color: var(--suave); white-space: nowrap; font-size: .8rem; }
+    #flota td.paradas { line-height: 1.7; }
 
     /* Pedidos recientes */
     table { width: 100%; border-collapse: collapse; font-size: .85rem; }
@@ -693,7 +695,7 @@
         }
         if (c.plan_b) insignias.push('<span class="insignia error">plan B</span>');
         if (c.repetido) insignias.push('<span class="insignia aviso">repetido: no se creó otro pedido</span>');
-        insignias.push(c.vehiculo ? '<span class="insignia ok">vehículo ' + esc(c.vehiculo) + "</span>"
+        insignias.push(c.vehiculo ? '<span class="insignia ok">vehículo ' + esc(c.vehiculo) + textoParada(c.parada) + "</span>"
                                   : '<span class="insignia aviso">sin vehículo: se asigna al despachar</span>');
         html += '<p class="vacio">Folio <span class="folio">' + esc(c.folio) + "</span></p>";
         html += '<div class="encabezado-medio"><p class="medio-grande">' + esc(c.medio) + "</p>" + htmlPrecio(c.tarifa) + "</div>";
@@ -758,7 +760,7 @@
         "<dt>Modelo</dt><dd>" + esc(c.modelo) + "</dd>" +
         "<dt>Registrado</dt><dd>" + esc(c.creado_en) + "</dd>" +
         "<dt>Motivo</dt><dd>" + esc(c.motivo) + "</dd>" +
-        "<dt>Vehículo</dt><dd>" + (c.vehiculo ? "<b>" + esc(c.vehiculo) + "</b>" : "sin asignar (se asigna al despachar)") + "</dd>" +
+        "<dt>Vehículo</dt><dd>" + (c.vehiculo ? "<b>" + esc(c.vehiculo) + "</b>" + esc(textoParada(c.parada, true)) : "sin asignar (se asigna al despachar)") + "</dd>" +
         "<dt>Clima</dt><dd>" + textoClima(c.clima, c.clima_info) + "</dd>" +
         "<dt>Tarifa</dt><dd>" + (c.tarifa ? "<b>$" + esc(c.tarifa.total) + " " + esc(c.tarifa.moneda) + "</b>" : "—") + "</dd>" +
         "</dl>" + htmlDistancia(c.distancia_km, c.distancia_fuente) + htmlPlan(c.plan) +
@@ -793,7 +795,8 @@
       }
       if (status === 200 && cuerpo) {
         mostrarSeguimiento(cuerpo);
-        mostrarToast("Pedido " + folio + ": " + (ESTADOS[cuerpo.estado] || {}).texto, true);
+        mostrarToast("Pedido " + folio + ": " + (ESTADOS[cuerpo.estado] || {}).texto +
+          (cuerpo.salieron_con ? " · el vehículo salió con " + cuerpo.salieron_con.length + " pedido(s) más" : ""), true);
         cargarRecientes();
       cargarFlota();
       } else {
@@ -897,6 +900,14 @@
     });
 
     // ---------- Flota ----------
+    // " · parada 2 de 3" (+ cuándo llega, en el seguimiento).
+    function textoParada(p, detalle) {
+      if (!p || !p.total) return "";
+      let t = " · parada " + p.orden + " de " + p.total;
+      if (detalle && p.min_acumulado != null) t += " · ~" + p.min_acumulado + " min después de salir";
+      if (detalle && p.estado_vehiculo === "apartado") t += " (aún no sale)";
+      return t;
+    }
     const ESTADOS_VEHICULO = { disponible: "libre", apartado: "apartado", en_ruta: "en ruta", mantenimiento: "en mantenimiento" };
     const NOMBRE_TIPO = { bicicleta: "bicicletas", moto: "motos", camioneta: "camionetas", dron: "drones" };
 
@@ -909,21 +920,25 @@
       }
       const leyenda = '<div class="leyenda-flota">' + ["disponible", "apartado", "en_ruta"].map((e) =>
         '<span><i class="b-' + e + '"></i>' + ESTADOS_VEHICULO[e] + "</span>").join("") + "</div>";
-      // Una barra por tipo: qué parte está libre, apartada o en ruta.
+      // Una barra por tipo: qué parte está libre, apartada (cargando pedidos) o en ruta.
       const barras = Object.entries(cuerpo.resumen).map(([tipo, r]) => {
         const partes = ["disponible", "apartado", "en_ruta", "mantenimiento"].filter((e) => r[e]).map((e) =>
           '<span class="b-' + e + '" style="width:' + (100 * r[e] / r.total) + '%" title="' +
           r[e] + " " + ESTADOS_VEHICULO[e] + '"></span>').join("");
         return '<div class="flota-tipo"><b>' + esc(NOMBRE_TIPO[tipo] || tipo) + '</b><div class="barra">' + partes +
-          '</div><span class="flota-cuenta">' + r.disponible + " de " + r.total + " libres</span></div>";
+          '</div><span class="flota-cuenta">' + r.disponible + " de " + r.total + " libres · " + r.pedidos + " pedidos</span></div>";
       }).join("");
-      // Los vehículos ocupados, con su pedido (clic = seguimiento).
-      const ocupados = cuerpo.vehiculos.filter((v) => v.folio);
+      // Los vehículos ocupados: qué tan llenos van y sus pedidos en orden de entrega (clic = seguimiento).
+      const ocupados = cuerpo.vehiculos.filter((v) => v.paradas.length);
       const tabla = !ocupados.length ? '<p class="vacio">Todos los vehículos están libres.</p>' :
-        "<table><thead><tr><th>Vehículo</th><th>Estado</th><th>Pedido</th><th>Desde</th></tr></thead><tbody>" +
+        "<table><thead><tr><th>Vehículo</th><th>Estado</th><th>Carga</th><th>Pedidos (en orden)</th></tr></thead><tbody>" +
         ocupados.map((v) => "<tr><td><b>" + esc(v.clave) + "</b></td><td>" + esc(ESTADOS_VEHICULO[v.estado] || v.estado) +
-          '</td><td><button type="button" data-folio="' + esc(v.folio) + '">' + esc(v.folio) + "</button></td><td>" +
-          esc(v.desde.slice(11, 16)) + "</td></tr>").join("") + "</tbody></table>";
+          '</td><td class="carga">' + v.ocupacion.pedidos + "/" + v.ocupacion.max_pedidos + " ped.<br>" +
+          v.ocupacion.kg + "/" + v.ocupacion.max_kg + ' kg</td><td class="paradas">' +
+          v.paradas.map((p) => '<button type="button" data-folio="' + esc(p.folio) + '" title="parada ' + p.orden +
+            (p.min_acumulado != null ? " · ~" + p.min_acumulado + " min" : "") + '">' + p.orden + ". " + esc(p.folio) +
+            "</button>" + (p.solo ? ' <span class="insignia aviso">solo</span>' : "")).join("<br>") +
+          "</td></tr>").join("") + "</tbody></table>";
       caja.innerHTML = leyenda + barras + tabla;
     }
     document.getElementById("flota").addEventListener("click", (ev) => {

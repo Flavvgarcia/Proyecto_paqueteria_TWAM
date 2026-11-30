@@ -53,9 +53,16 @@ services:
       POSTGRES_DB: flota
       POSTGRES_USER: flota
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?falta POSTGRES_PASSWORD en el archivo .env}
+      # Para ordenar las paradas de cada vehículo (POST /recorrido) y medir desvíos.
+      RUTAS_URL: http://rutas:8003
+      ALMACEN_LAT: ${ALMACEN_LAT:-}
+      ALMACEN_LNG: ${ALMACEN_LNG:-}
+      DESVIO_MAX_KM: ${DESVIO_MAX_KM:-3}
     depends_on:
       db-flota:
         condition: service_healthy
+      rutas:
+        condition: service_started
     restart: on-failure
 
   pedidos:

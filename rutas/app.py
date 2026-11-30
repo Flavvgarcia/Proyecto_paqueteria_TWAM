@@ -9,9 +9,12 @@ POST /plan      -> {"medio": "moto", "destino": {"lat": 19.70, "lng": -101.19}}
 POST /recorrido -> {"medio": "moto", "paradas": [{"id": "A1B2", "lat": .., "lng": ..}, ...]}
                    orden de entrega de varias paradas (vecino más cercano + 2-opt)
 """
+import json
 import math
 import os
 import re
+import threading
+import time
 
 import requests
 from flask import Flask, jsonify, request
@@ -34,6 +37,11 @@ ALMACEN = {
     "lat": float(os.environ.get("ALMACEN_LAT") or "19.7229386"),
     "lng": float(os.environ.get("ALMACEN_LNG") or "-101.1858201"),
 }
+# Tiempo máximo esperando a ORS. Tiene que ser MENOR que lo que los demás esperan a rutas
+# (pedidos: 8 s; flota: 10 s, y /recorrido llama dos veces a ORS): si no, cuando ORS está
+# lento, quien llamó se rinde justo cuando rutas iba a contestar.
+ORS_TIMEOUT = float(os.environ.get("ORS_TIMEOUT") or 4)
+CACHE_SEGUNDOS = 600   # una misma ruta se le pide a ORS una sola vez cada 10 min
 FACTOR_CALLES = 1.3  # por calles se recorre ~30 % más que en línea recta
 
 
@@ -86,15 +94,30 @@ def linea_recta(origen, destino):
 
 
 class ClienteORS:
+    def __init__(self):
+        # Caché: la distancia (auto) y el plan de una moto (también auto) piden la MISMA ruta;
+        # con esto la segunda no gasta tiempo ni cuota de ORS. Con hilos: candado.
+        self._cache, self._candado = {}, threading.Lock()
+
     def _post(self, ruta, cuerpo):
         """POST a ORS con la clave. Regresa el JSON o lanza ErrorRuta con el motivo."""
         if not ORS_API_KEY:
             raise ErrorRuta("no hay ORS_API_KEY configurada")
+        llave = ruta + json.dumps(cuerpo, sort_keys=True)
+        with self._candado:
+            guardado = self._cache.get(llave)
+            if guardado and guardado[0] > time.time():
+                return guardado[1]
+        inicio = time.perf_counter()
         try:
-            r = requests.post(f"{ORS_URL}{ruta}", json=cuerpo,
-                              headers={"Authorization": ORS_API_KEY}, timeout=8)
+            # (conectar, leer): si ORS no contesta a tiempo, mejor estimar que hacer esperar a todos.
+            r = requests.post(f"{ORS_URL}{ruta}", json=cuerpo, headers={"Authorization": ORS_API_KEY},
+                              timeout=(3, ORS_TIMEOUT))
         except requests.RequestException as e:
+            id_peticion.log(f"ORS {ruta.split('/')[2]} NO respondió en {time.perf_counter() - inicio:.1f} s "
+                            f"({type(e).__name__})")
             raise ErrorRuta(f"ORS no respondió ({type(e).__name__})")
+        id_peticion.log(f"ORS {ruta.split('/')[2]} -> {r.status_code} en {time.perf_counter() - inicio:.1f} s")
         if r.status_code != 200:
             # Se incluye el motivo: ORS suele explicarlo en la respuesta. Si es una página
             # HTML, basta con su título; si no, el inicio del texto.
@@ -102,9 +125,14 @@ class ClienteORS:
             motivo = " ".join((titulo.group(1) if titulo else r.text[:120]).split())
             raise ErrorRuta(f"ORS respondió {r.status_code}: {motivo}")
         try:
-            return r.json()
+            datos = r.json()
         except ValueError:
             raise ErrorRuta("ORS respondió en un formato inesperado")
+        with self._candado:
+            if len(self._cache) > 500:      # que no crezca sin límite
+                self._cache.clear()
+            self._cache[llave] = (time.time() + CACHE_SEGUNDOS, datos)
+        return datos
 
     def ruta(self, perfil, origen, destino):
         """Regresa (km, minutos, trazo). trazo = [[lat, lng], ...] listo para Leaflet."""

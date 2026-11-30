@@ -2,4 +2,7 @@
 
 bind = "0.0.0.0:8003"
 workers = 2
-timeout = 30     # ORS tiene 5 s de timeout; sobra
+# Hilos: rutas pasa casi todo su tiempo ESPERANDO a ORS. Con 1 petición por worker, 2 llamadas
+# lentas a ORS bloqueaban todo (hasta la salud). Con 8 hilos, cada worker atiende 8 a la vez.
+threads = 8
+timeout = 30     # ORS tiene 4 s de límite (y /recorrido lo llama dos veces); sobra

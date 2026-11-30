@@ -238,24 +238,38 @@ def medir_distancia(destino):
 def llamar_flota(metodo, ruta, cuerpo=None):
     """Regresa (código HTTP, datos). Código None = flota no respondió."""
     try:
-        r = requests.request(metodo, f"{FLOTA_URL}{ruta}", json=cuerpo, timeout=5,
+        # 12 s: flota puede estar esperando a rutas (hasta 10 s) para ordenar las paradas.
+        r = requests.request(metodo, f"{FLOTA_URL}{ruta}", json=cuerpo, timeout=12,
                              headers=id_peticion.cabeceras())
     except requests.RequestException as e:
         return None, {"error": f"flota NO respondió ({type(e).__name__})"}
     return r.status_code, leer_json(r)
 
 
-def apartar_vehiculo(folio, medios):
-    """Pide a flota un vehículo, probando los medios en orden.
-    Regresa (vehiculo, medio, nota, nuevo). nuevo=False si el pedido YA tenía ese vehículo
-    (otra petición lo apartó): en ese caso esta petición no debe deshacerlo."""
-    codigo, d = llamar_flota("POST", "/asignaciones", {"folio": folio, "medios": medios})
+def carga_de(paquete):
+    """Lo que flota necesita para acomodar el pedido en un vehículo: cuánto pesa y ocupa,
+    a dónde va (para agruparlo con otros de la zona) y si va solo (express)."""
+    return {"kg": paquete.get("peso_kg", 0), "litros": paquete.get("volumen_l", 0),
+            "destino": paquete.get("destino"), "solo": paquete.get("prioridad") == "express"}
+
+
+def apartar_vehiculo(folio, medios, paquete):
+    """Pide a flota un lugar en un vehículo, probando los medios en orden: se suma a uno que
+    ya va hacia esa zona o aparta uno libre. Regresa (vehiculo, medio, nota, nuevo, parada).
+    nuevo=False si el pedido YA tenía vehículo (otra petición lo apartó): esta no lo deshace."""
+    carga = carga_de(paquete)
+    codigo, d = llamar_flota("POST", "/asignaciones", {"folio": folio, "medios": medios, **carga})
     if codigo in (200, 201) and d.get("vehiculo"):
-        v = d["vehiculo"]
-        return v, d["medio"], f"flota apartó {v['clave']}", not d.get("repetido")
+        v, p = d["vehiculo"], d.get("parada") or {}
+        if d.get("se_sumo"):
+            nota = (f"flota sumó el pedido a {v['clave']}, que ya iba a esa zona "
+                    f"(parada {p.get('orden')} de {p.get('total')}, desvío {d.get('desvio_km')} km)")
+        else:
+            nota = f"flota apartó {v['clave']}" + (" (express: va solo)" if carga["solo"] else "")
+        return v, d["medio"], nota, not d.get("repetido"), p
     if codigo == 409:
-        return None, None, f"flota: no hay vehículos libres ({', '.join(medios)})", False
-    return None, None, f"flota no disponible ({d.get('error') or codigo})", False
+        return None, None, f"flota: no hay vehículos con espacio ({', '.join(medios)})", False, None
+    return None, None, f"flota no disponible ({d.get('error') or codigo})", False, None
 
 
 def consultar_clima(destino, hora):
@@ -377,6 +391,12 @@ def seguimiento(folio):
         return jsonify({"servicio": "pedidos", "error": "la base de datos no está disponible"}), 503
     if pedido is None:
         return jsonify({"servicio": "pedidos", "error": f"no existe el folio {folio}"}), 404
+    # Si todavía no se entrega, flota dice en qué parada va (cambia cuando se suman pedidos).
+    # Si flota no responde, el seguimiento sale igual, sin ese dato.
+    if pedido["vehiculo"] and pedido["estado"] in ("registrado", "en_camino"):
+        codigo, d = llamar_flota("GET", f"/asignaciones/{folio}")
+        if codigo == 200 and d.get("parada"):
+            pedido["parada"] = {**d["parada"], "estado_vehiculo": d["vehiculo"]["estado"]}
     return jsonify(con_siguientes(pedido))
 
 
@@ -400,7 +420,7 @@ def cambiar_estado(folio):
                         "estados": list(TRANSICIONES)}), 400
     try:
         with conectar() as conn:
-            fila = conn.execute("SELECT estado, medio, vehiculo FROM pedidos WHERE folio = %s",
+            fila = conn.execute("SELECT estado, medio, vehiculo, paquete FROM pedidos WHERE folio = %s",
                                 (folio,)).fetchone()
     except psycopg.Error:
         return jsonify({"servicio": "pedidos", "error": "la base de datos no está disponible"}), 503
@@ -415,11 +435,11 @@ def cambiar_estado(folio):
 
     # 1) Primero la flota (si falla, el pedido NO cambia: o cambian los dos o ninguno).
     #    Se guarda cómo deshacer cada paso por si después falla la base (saga).
-    vehiculo, deshacer = fila["vehiculo"], []
+    vehiculo, deshacer, folios = fila["vehiculo"], [], [folio]
     if nuevo == "en_camino":
         # Despachar: si el pedido se creó sin vehículo, es el momento de conseguir uno.
         if not vehiculo:
-            v, _, nota, es_nuevo = apartar_vehiculo(folio, [fila["medio"]])
+            v, _, nota, es_nuevo, _ = apartar_vehiculo(folio, [fila["medio"]], fila["paquete"])
             if not v:
                 return jsonify({"servicio": "pedidos", "error": f"no se puede despachar: {nota}"}), \
                     (409 if "no hay vehículos" in nota else 503)
@@ -432,6 +452,8 @@ def cambiar_estado(folio):
                 llamar_flota(*paso)
             return jsonify({"servicio": "pedidos",
                             "error": f"la flota no pudo dar salida a {vehiculo}: {d.get('error')}"}), 503
+        # Sale el VEHÍCULO completo: todos los pedidos que lleva pasan a "en camino".
+        folios = d.get("folios") or [folio]
         if not d.get("repetido"):  # si ya estaba en ruta, lo hizo otra petición: no se toca
             deshacer.append(("PATCH", f"/asignaciones/{folio}", {"estado": "apartado"}))
     elif vehiculo:  # entregado o cancelado: el vehículo queda libre para otro pedido
@@ -440,9 +462,10 @@ def cambiar_estado(folio):
             return jsonify({"servicio": "pedidos",
                             "error": f"no se pudo liberar {vehiculo}: {d.get('error')}. Intenta de nuevo"}), 503
         if d.get("liberado"):
-            antes = "en_ruta" if actual == "en_camino" else "apartado"
+            # Para deshacerlo: regresar ESTA parada, tal como estaba, a ese mismo vehículo.
             deshacer.append(("POST", "/asignaciones",
-                             {"folio": folio, "vehiculo": vehiculo, "estado": antes}))
+                             {"folio": folio, "vehiculo": vehiculo, "estado": d.get("estado_vehiculo"),
+                              "parada": d.get("parada")}))
 
     # 2) Luego la base. "AND estado = actual": si alguien lo cambió justo antes, no se pisa.
     try:
@@ -452,6 +475,11 @@ def cambiar_estado(folio):
                 + EVENTO + ") WHERE folio = %s AND estado = %s RETURNING " + COLUMNAS,
                 (nuevo, vehiculo, nuevo, folio, actual),
             ).fetchone()
+            # Los demás pedidos del vehículo que salió (en la MISMA transacción: o todos o ninguno).
+            otros = [] if not pedido else [r["folio"] for r in conn.execute(
+                "UPDATE pedidos SET estado = %s, historial = historial || jsonb_build_array(" + EVENTO + ") "
+                "WHERE folio = ANY(%s) AND folio <> %s AND estado = 'registrado' RETURNING folio",
+                (nuevo, nuevo, folios, folio))]
         error = None if pedido else (
             jsonify({"servicio": "pedidos", "error": "el pedido cambió mientras tanto; vuelve a consultarlo"}), 409)
     except psycopg.Error:
@@ -462,8 +490,12 @@ def cambiar_estado(folio):
             llamar_flota(*paso)
         id_peticion.log(f"folio={folio}: no se guardó {nuevo}; flota compensada ({len(deshacer)} paso(s))")
         return error
-    id_peticion.log(f"folio={folio} cambió de {actual} a {nuevo}" + (f" ({vehiculo})" if vehiculo else ""))
-    return jsonify(con_siguientes(pedido))
+    id_peticion.log(f"folio={folio} cambió de {actual} a {nuevo}" + (f" ({vehiculo})" if vehiculo else "")
+                    + (f"; salieron con él: {', '.join(otros)}" if otros else ""))
+    respuesta = con_siguientes(pedido)
+    if otros:
+        respuesta["salieron_con"] = otros
+    return jsonify(respuesta)
 
 
 @app.post("/pedidos")
@@ -550,7 +582,7 @@ def crear():
     #      asigna uno al despacharlo.
     alternativas = pedido.get("alternativas") or [pedido["medio"]]
     medios = [pedido["medio"]] + [m for m in alternativas if m != pedido["medio"]]
-    vehiculo, medio_asignado, nota, _ = apartar_vehiculo(pedido["folio"], medios)
+    vehiculo, medio_asignado, nota, _, parada = apartar_vehiculo(pedido["folio"], medios, paquete)
     pedido["vehiculo"] = vehiculo["clave"] if vehiculo else None
     if vehiculo and medio_asignado != pedido["medio"]:
         nota += f": no había {pedido['medio']} libre, se cambió a {medio_asignado}"
@@ -606,6 +638,8 @@ def crear():
                     + (f", ${pedido['tarifa']['total']}" if pedido["tarifa"] else ""))
 
     respuesta = {**con_siguientes(guardado), "servicio": "pedidos", "recorrido": recorrido}
+    if parada:
+        respuesta["parada"] = parada
     if not pedido["plan_b"]:
         respuesta["preferido_por_modelo"] = pedido["preferido_por_modelo"]
         respuesta["corregido_por_reglas"] = pedido["corregido_por_reglas"]

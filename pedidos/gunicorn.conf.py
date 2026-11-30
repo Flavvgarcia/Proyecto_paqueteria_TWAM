@@ -6,8 +6,13 @@
 # gunicorn levanta varios procesos (workers): si uno está ocupado, otro atiende.
 
 bind = "0.0.0.0:8001"
-workers = 2          # 2 procesos; para este proyecto sobra
-timeout = 30         # un pedido puede esperar a rutas (8 s) + recomendar (5 s) + rutas (8 s)
+workers = 2          # 2 procesos
+# Hilos: pedidos pasa casi todo su tiempo ESPERANDO a otros servicios. Sin hilos, 2 pedidos
+# lentos ocupaban los 2 workers y todo lo demás (hasta la salud) se formaba detrás.
+threads = 8
+# Un pedido, en el peor caso, espera a clima (8 s) + rutas (8 s) + recomendar (5 s)
+# + flota (12 s) + rutas (8 s) = 41 s. Con menos, gunicorn mataría al worker a la mitad.
+timeout = 60
 
 
 def on_starting(server):

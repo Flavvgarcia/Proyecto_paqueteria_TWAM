@@ -2,6 +2,7 @@
 
 bind = "0.0.0.0:8005"
 workers = 2          # aquí sí 2: el estado vive en la base, no en memoria
+threads = 8          # espera a rutas para ordenar paradas: con hilos no bloquea a los demás
 timeout = 30
 
 
