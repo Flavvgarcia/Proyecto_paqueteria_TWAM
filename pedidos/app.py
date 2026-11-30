@@ -11,6 +11,7 @@ PATCH /pedidos/<folio> -> cambia el estado: {"estado": "en_camino"} (solo pasos 
                           SOLO operadores: encabezado "Authorization: Bearer <OPERADOR_CLAVE>"
 Cada pedido aparta un vehículo en el servicio FLOTA (saga: si algo falla después, se libera).
 GET  /operador -> comprueba la clave de operador (para el "modo operador" de la página)
+GET  /repartidor/<vehiculo> -> (con clave de operador) paradas del vehículo en orden + el tramo que sigue
 """
 import hashlib
 import hmac
@@ -411,6 +412,73 @@ def operador():
     return error or jsonify({"servicio": "pedidos", "operador": True})
 
 
+@app.get("/repartidor/<clave>")
+def repartidor(clave):
+    """Vista del repartidor (SOLO con clave de operador): las paradas de SU vehículo en orden,
+    con los datos de cada pedido, y el tramo que sigue (de donde está a la próxima parada).
+    ?motor=dijkstra (por defecto) u ors: con qué se calcula ese tramo."""
+    error = revisar_operador()
+    if error:
+        return error
+    clave = clave.strip().upper()
+    motor = request.args.get("motor", "dijkstra")
+    if motor not in ("ors", "dijkstra"):
+        return jsonify({"servicio": "pedidos", "error": "motor debe ser ors o dijkstra"}), 400
+
+    # 1) Flota: dónde está el vehículo y qué paradas le quedan (ya ordenadas).
+    codigo, ruta = llamar_flota("GET", f"/vehiculos/{clave}/ruta")
+    if codigo == 404:
+        return jsonify({"servicio": "pedidos", "error": f"no existe el vehículo {clave}"}), 404
+    if codigo != 200:
+        return jsonify({"servicio": "pedidos", "error": f"flota no disponible ({ruta.get('error') or codigo})"}), 503
+
+    # 2) Pedidos: lo que el repartidor necesita saber de cada paquete (de NUESTRA base).
+    folios = [p["folio"] for p in ruta["paradas"]]
+    try:
+        with conectar() as conn:
+            filas = {f["folio"]: f for f in conn.execute(
+                "SELECT folio, estado, paquete, tarifa FROM pedidos WHERE folio = ANY(%s)", (folios,))}
+    except psycopg.Error:
+        return jsonify({"servicio": "pedidos", "error": "la base de datos no está disponible"}), 503
+    paradas = []
+    for p in ruta["paradas"]:
+        fila = filas.get(p["folio"]) or {}
+        paquete = fila.get("paquete") or {}
+        paradas.append({
+            **p,
+            "estado": fila.get("estado"),
+            "prioridad": paquete.get("prioridad"),
+            "zona": paquete.get("zona_destino"),
+            "fragil": bool(paquete.get("fragil")),
+            "refrigerado": bool(paquete.get("refrigerado")),
+            "peso_kg": paquete.get("peso_kg"),
+            "total_mxn": (fila.get("tarifa") or {}).get("total"),
+        })
+
+    # 3) Rutas: el tramo de AHORA (de donde está el vehículo a la siguiente parada).
+    #    Solo ese: los demás se calculan cuando toque (el repartidor puede ir más rápido o lento).
+    tramo, nota = None, None
+    siguiente = next((p for p in paradas if p["lat"] is not None), None)
+    if siguiente:
+        origen = {"lat": ruta["posicion"]["lat"], "lng": ruta["posicion"]["lng"]}
+        try:
+            r = requests.post(f"{RUTAS_URL}/plan", timeout=8, headers=id_peticion.cabeceras(),
+                              json={"medio": ruta["vehiculo"]["tipo"], "origen": origen,
+                                    "destino": {"lat": siguiente["lat"], "lng": siguiente["lng"]},
+                                    "motor": motor})
+            if r.status_code == 200:
+                d = leer_json(r)
+                tramo = {"hacia": siguiente["folio"],
+                         **{c: d.get(c) for c in ("km", "minutos", "fuente", "aviso", "indicacion", "trazo")}}
+            else:
+                nota = f"rutas respondió {r.status_code}: sin trazo del tramo"
+        except requests.RequestException as e:
+            nota = f"rutas NO respondió ({type(e).__name__}): sin trazo del tramo"
+    return jsonify({"servicio": "pedidos", "vehiculo": ruta["vehiculo"], "posicion": ruta["posicion"],
+                    "almacen": ruta["almacen"], "ocupacion": ruta["ocupacion"], "motor": motor,
+                    "paradas": paradas, "tramo": tramo, "nota": nota})
+
+
 @app.patch("/pedidos/<folio>")
 def cambiar_estado(folio):
     error = revisar_operador()
@@ -461,15 +529,17 @@ def cambiar_estado(folio):
         if not d.get("repetido"):  # si ya estaba en ruta, lo hizo otra petición: no se toca
             deshacer.append(("PATCH", f"/asignaciones/{folio}", {"estado": "apartado"}))
     elif vehiculo:  # entregado o cancelado: el vehículo queda libre para otro pedido
-        codigo, d = llamar_flota("DELETE", f"/asignaciones/{folio}")
+        # motivo=entregado: flota deja al vehículo en ese destino (de ahí sale a la siguiente parada).
+        codigo, d = llamar_flota("DELETE", f"/asignaciones/{folio}?motivo={nuevo}")
         if codigo != 200:
             return jsonify({"servicio": "pedidos",
                             "error": f"no se pudo liberar {vehiculo}: {d.get('error')}. Intenta de nuevo"}), 503
         if d.get("liberado"):
-            # Para deshacerlo: regresar ESTA parada, tal como estaba, a ese mismo vehículo.
+            # Para deshacerlo: regresar ESTA parada, tal como estaba, a ese mismo vehículo
+            # (y el vehículo a donde estaba antes de la entrega).
             deshacer.append(("POST", "/asignaciones",
                              {"folio": folio, "vehiculo": vehiculo, "estado": d.get("estado_vehiculo"),
-                              "parada": d.get("parada")}))
+                              "parada": d.get("parada"), "posicion": d.get("posicion_anterior")}))
 
     # 2) Luego la base. "AND estado = actual": si alguien lo cambió justo antes, no se pisa.
     try:
