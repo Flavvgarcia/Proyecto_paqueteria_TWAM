@@ -14,12 +14,17 @@ Estados de un vehículo:
 
 GET    /salud
 GET    /vehiculos                 -> inventario: cada vehículo con sus paradas y ocupación
+GET    /vehiculos/<clave>/ruta    -> vista del repartidor: dónde está el vehículo y sus paradas en orden
 GET    /asignaciones/<folio>      -> vehículo y número de parada de un pedido
 POST   /asignaciones              -> {"folio", "medios": [...], "kg", "litros", "destino": {lat, lng}, "solo": false}
                                      (o {"folio", "vehiculo": "MOTO-03", "parada": {...}, "estado"}: compensación)
 PATCH  /asignaciones/<folio>      -> {"estado": "en_ruta"}: despacha el VEHÍCULO de ese pedido (con todos sus pedidos)
                                      {"estado": "apartado"}: deshace el despacho (compensación)
 DELETE /asignaciones/<folio>      -> quita la parada; si era la última, el vehículo queda libre
+       ?motivo=entregado          -> además, el vehículo queda "parado" ahí: su siguiente tramo sale de ese punto
+
+Posición del vehículo (pos_lat, pos_lng): NULL = está en el almacén. Al entregar una parada
+pasa a ser ese destino; al quedar libre regresa al almacén.
 """
 import math
 import os
@@ -97,6 +102,9 @@ def crear_tablas():
                 desde         TIMESTAMPTZ NOT NULL DEFAULT now()
             )
         """)
+        # Dónde está el vehículo (última entrega). NULL = en el almacén.
+        conn.execute("ALTER TABLE vehiculos ADD COLUMN IF NOT EXISTS pos_lat DOUBLE PRECISION")
+        conn.execute("ALTER TABLE vehiculos ADD COLUMN IF NOT EXISTS pos_lng DOUBLE PRECISION")
         # Migración: cada asignación de la versión anterior pasa a ser una parada "1 de 1".
         # No se sabe su destino, así que va como "solo" (no se le suman otros).
         migradas = conn.execute("""
@@ -184,7 +192,7 @@ def reordenar(vehiculo_id, motor="ors"):
 def parada_de(conn, folio):
     """La parada de un pedido, con su vehículo y cuántas paradas lleva ese vehículo."""
     return conn.execute(
-        "SELECT " + PARADA + ", v.id AS vehiculo_id, v.clave, v.tipo, v.estado, "
+        "SELECT " + PARADA + ", v.id AS vehiculo_id, v.clave, v.tipo, v.estado, v.pos_lat, v.pos_lng, "
         "(SELECT count(*) FROM paradas q WHERE q.vehiculo_id = v.id) AS total "
         "FROM paradas p JOIN vehiculos v ON v.id = p.vehiculo_id WHERE p.folio = %s", (folio,)).fetchone()
 
@@ -240,6 +248,36 @@ def vehiculos():
                     "capacidad": {t: dict(zip(("kg", "litros", "pedidos"), c)) for t, c in CAPACIDAD.items()}})
 
 
+@app.get("/vehiculos/<clave>/ruta")
+def ruta_del_vehiculo(clave):
+    """Lo que ve el repartidor: dónde está su vehículo y qué paradas le faltan, en orden."""
+    clave = clave.strip().upper()
+    try:
+        with conectar() as conn:
+            v = conn.execute("SELECT id, clave, tipo, estado, pos_lat, pos_lng, "
+                             "to_char(desde AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD HH24:MI:SS') AS desde "
+                             "FROM vehiculos WHERE clave = %s", (clave,)).fetchone()
+            if v is None:
+                return error(f"no existe el vehículo {clave}", 404)
+            paradas = conn.execute("SELECT " + PARADA + " FROM paradas p WHERE p.vehiculo_id = %s "
+                                   "ORDER BY p.orden", (v["id"],)).fetchall()
+    except psycopg.Error:
+        return sin_base()
+    en_almacen = v["pos_lat"] is None
+    posicion = ALMACEN if en_almacen else {"lat": v["pos_lat"], "lng": v["pos_lng"]}
+    cap_kg, cap_l, cap_n = CAPACIDAD[v["tipo"]]
+    return jsonify({
+        "servicio": "flota",
+        "vehiculo": {"clave": v["clave"], "tipo": v["tipo"], "estado": v["estado"], "desde": v["desde"]},
+        "posicion": {**posicion, "en_almacen": en_almacen},
+        "almacen": ALMACEN,
+        "paradas": paradas,
+        "ocupacion": {"pedidos": len(paradas), "max_pedidos": cap_n,
+                      "kg": round(sum(p["kg"] for p in paradas), 2), "max_kg": cap_kg,
+                      "litros": round(sum(p["litros"] for p in paradas), 2), "max_litros": cap_l},
+    })
+
+
 @app.get("/asignaciones/<folio>")
 def ver_asignacion(folio):
     try:
@@ -282,6 +320,10 @@ def compensar_alta(conn, folio, datos):
                   p.get("lng"), p.get("solo", False), p.get("km_acumulado"), p.get("min_acumulado")))
     conn.execute("UPDATE vehiculos SET estado = %s, desde = now() WHERE id = %s AND estado = 'disponible'",
                  (estado, v["id"]))
+    if "posicion" in datos:   # la entrega se deshizo: el vehículo vuelve a donde estaba antes
+        pos = datos["posicion"] or {}
+        conn.execute("UPDATE vehiculos SET pos_lat = %s, pos_lng = %s WHERE id = %s",
+                     (pos.get("lat"), pos.get("lng"), v["id"]))
     id_peticion.log(f"folio={folio} regresa a {v['clave']} (compensación)")
     return jsonify(respuesta_parada(parada_de(conn, folio))), 201
 
@@ -413,8 +455,10 @@ def despachar(folio):
 @app.delete("/asignaciones/<folio>")
 def liberar(folio):
     """Quita la parada del pedido (entregado o cancelado). Si era la última, el vehículo
-    queda libre. Regresa la parada quitada, para poder regresarla si hace falta (saga)."""
+    queda libre. Regresa la parada quitada, para poder regresarla si hace falta (saga).
+    Con ?motivo=entregado (y el vehículo en ruta) el vehículo queda en ese destino."""
     folio = folio.upper()
+    entregado = request.args.get("motivo") == "entregado"
     try:
         with conectar() as conn:
             p = parada_de(conn, folio)
@@ -422,6 +466,11 @@ def liberar(folio):
                 return jsonify({"servicio": "flota", "liberado": None})   # idempotente
             conn.execute("SELECT id FROM vehiculos WHERE id = %s FOR UPDATE", (p["vehiculo_id"],))
             conn.execute("DELETE FROM paradas WHERE folio = %s", (folio,))
+            antes = None if p["pos_lat"] is None else {"lat": p["pos_lat"], "lng": p["pos_lng"]}
+            if entregado and p["estado"] == "en_ruta" and p["lat"] is not None:
+                # El repartidor está ahora en ese destino: de ahí sale a la siguiente parada.
+                conn.execute("UPDATE vehiculos SET pos_lat = %s, pos_lng = %s WHERE id = %s",
+                             (p["lat"], p["lng"], p["vehiculo_id"]))
             # Renumerar las que quedan: 1, 2, 3...
             conn.execute("""UPDATE paradas q SET orden = n.nuevo FROM (
                                 SELECT id, row_number() OVER (ORDER BY orden) AS nuevo
@@ -430,8 +479,9 @@ def liberar(folio):
             quedan = conn.execute("SELECT count(*) AS n FROM paradas WHERE vehiculo_id = %s",
                                   (p["vehiculo_id"],)).fetchone()["n"]
             if quedan == 0:
-                conn.execute("UPDATE vehiculos SET estado = 'disponible', desde = now() WHERE id = %s",
-                             (p["vehiculo_id"],))
+                # Libre: regresa al almacén (posición NULL) para su siguiente viaje.
+                conn.execute("UPDATE vehiculos SET estado = 'disponible', desde = now(), "
+                             "pos_lat = NULL, pos_lng = NULL WHERE id = %s", (p["vehiculo_id"],))
     except psycopg.Error:
         return sin_base()
     id_peticion.log(f"folio={folio} sale de {p['clave']}" + (" (queda libre)" if quedan == 0 else f" (quedan {quedan})"))
@@ -439,7 +489,8 @@ def liberar(folio):
         reordenar(p["vehiculo_id"])     # aún no sale: se recalcula el orden sin esa parada
     parada = {k: p[k] for k in ("orden", "kg", "litros", "lat", "lng", "solo", "km_acumulado", "min_acumulado")}
     return jsonify({"servicio": "flota", "liberado": p["clave"], "estado_vehiculo": p["estado"],
-                    "vehiculo_libre": quedan == 0, "parada": parada})
+                    "vehiculo_libre": quedan == 0, "parada": parada,
+                    "posicion_anterior": antes})   # para deshacerlo (saga): dónde estaba antes
 
 
 if __name__ == "__main__":
