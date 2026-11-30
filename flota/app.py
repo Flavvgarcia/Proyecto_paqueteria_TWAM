@@ -259,8 +259,10 @@ def ruta_del_vehiculo(clave):
                              "FROM vehiculos WHERE clave = %s", (clave,)).fetchone()
             if v is None:
                 return error(f"no existe el vehículo {clave}", 404)
-            paradas = conn.execute("SELECT " + PARADA + " FROM paradas p WHERE p.vehiculo_id = %s "
-                                   "ORDER BY p.orden", (v["id"],)).fetchall()
+            # segundos: antigüedad de la parada (pedidos la usa para no limpiar una recién creada).
+            paradas = conn.execute("SELECT " + PARADA + ", extract(epoch FROM now() - p.desde)::int AS segundos "
+                                   "FROM paradas p WHERE p.vehiculo_id = %s ORDER BY p.orden",
+                                   (v["id"],)).fetchall()
     except psycopg.Error:
         return sin_base()
     en_almacen = v["pos_lat"] is None

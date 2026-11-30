@@ -313,6 +313,10 @@
                                               { headers: { Authorization: "Bearer " + clave } });
       if (status === 200 && cuerpo) {
         datos = cuerpo;
+        if (cuerpo.limpiadas && cuerpo.limpiadas.length) {
+          mostrarToast("Se quitaron de tu cola " + cuerpo.limpiadas.length + " pedido(s) que ya estaban entregados o cancelados: " +
+                       cuerpo.limpiadas.join(", "), true);
+        }
         pintar();
         empezarActualizacion();
         return true;
@@ -386,9 +390,12 @@
       const [textoFuente, claseFuente] = t ? (FUENTES[t.fuente] || [t.fuente, ""]) : ["sin trazo", "aviso"];
       let boton = "";
       if (v.estado === "apartado") {
-        boton = '<button class="boton" id="btn-salir-ruta" type="button">Salir a ruta con ' + datos.paradas.length + " pedido(s)</button>";
+        boton = '<button class="boton" id="btn-salir-ruta" type="button" data-folio="' + esc(p.folio) + '">Salir a ruta con ' + datos.paradas.length + " pedido(s)</button>";
       } else if (v.estado === "en_ruta" && p.estado === "en_camino") {
         boton = '<button class="boton entregar" id="btn-entregar" type="button" data-folio="' + esc(p.folio) + '">Entregado ✓</button>';
+      } else if (v.estado === "en_ruta" && p.estado === "registrado") {
+        // Se quedó "registrado" aunque el vehículo ya salió: se pone en camino (el vehículo ya va en ruta).
+        boton = '<button class="boton" id="btn-salir-ruta" type="button" data-folio="' + esc(p.folio) + '">Poner en camino ' + esc(p.folio) + "</button>";
       }
       tarjetaS.innerHTML =
         "<h2>" + (v.estado === "en_ruta" ? "Siguiente parada" : "Primera parada") + " · " + p.orden + " de " + datos.paradas.length + "</h2>" +
@@ -407,8 +414,8 @@
         (t && t.aviso ? '<p class="nota">' + esc(t.aviso) + "</p>" : "") +
         (datos.nota ? '<p class="nota">' + esc(datos.nota) + "</p>" : "") +
         boton +
-        (v.estado === "en_ruta" && p.estado !== "en_camino"
-          ? '<p class="nota">Este pedido está «' + esc(p.estado) + '»: pídele al operador que lo revise.</p>' : "");
+        (p.estado == null
+          ? '<p class="nota">Este pedido se está registrando; en unos segundos aparece completo.</p>' : "");
 
       // Recorrido (lista numerada)
       document.getElementById("tarjeta-recorrido").hidden = false;
@@ -478,8 +485,8 @@
       if (boton.id === "btn-salir-ruta") {
         boton.disabled = true;
         // Despachar UN pedido saca al vehículo completo (todos sus pedidos pasan a "en camino").
-        const { status, cuerpo } = await cambiarEstado(datos.paradas[0].folio, "en_camino");
-        if (status === 200) mostrarToast("¡En ruta! Salieron " + datos.paradas.length + " pedido(s)", true);
+        const { status, cuerpo } = await cambiarEstado(boton.dataset.folio, "en_camino");
+        if (status === 200) mostrarToast("¡En ruta! " + (1 + (cuerpo.salieron_con || []).length) + " pedido(s) en camino", true);
         else mostrarToast((cuerpo && cuerpo.error) || "No se pudo salir a ruta (HTTP " + status + ")", false);
         await cargarRuta(false);
       }

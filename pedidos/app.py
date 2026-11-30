@@ -433,13 +433,38 @@ def repartidor(clave):
         return jsonify({"servicio": "pedidos", "error": f"flota no disponible ({ruta.get('error') or codigo})"}), 503
 
     # 2) Pedidos: lo que el repartidor necesita saber de cada paquete (de NUESTRA base).
-    folios = [p["folio"] for p in ruta["paradas"]]
-    try:
+    def leer_pedidos():
+        folios = [p["folio"] for p in ruta["paradas"]]
         with conectar() as conn:
-            filas = {f["folio"]: f for f in conn.execute(
+            return {f["folio"]: f for f in conn.execute(
                 "SELECT folio, estado, paquete, tarifa FROM pedidos WHERE folio = ANY(%s)", (folios,))}
+    try:
+        filas = leer_pedidos()
     except psycopg.Error:
         return jsonify({"servicio": "pedidos", "error": "la base de datos no está disponible"}), 503
+
+    # 2b) Limpieza: paradas que flota tiene, pero que para NOSOTROS ya no van en el vehículo
+    #     (pedido entregado/cancelado, o que ya no existe en nuestra base). Pasa si las dos
+    #     bases se desincronizan (p. ej. se borró una y la otra no). Se le pide a flota que las quite.
+    #     Un pedido que no existe y es de hace menos de 2 min NO se toca: puede que se esté
+    #     creando en este momento (flota aparta el lugar ANTES de que el pedido se guarde).
+    sobran = [p["folio"] for p in ruta["paradas"]
+              if (filas.get(p["folio"]) or {}).get("estado") in ("entregado", "cancelado")
+              or (p["folio"] not in filas and (p.get("segundos") or 0) > 120)]
+    limpiadas = []
+    for folio in sobran:
+        codigo, _ = llamar_flota("DELETE", f"/asignaciones/{folio}?motivo=limpieza")
+        if codigo == 200:
+            limpiadas.append(folio)
+    if limpiadas:
+        id_peticion.log(f"{clave}: quité de la cola {len(limpiadas)} parada(s) que ya no van: {', '.join(limpiadas)}")
+        codigo, ruta = llamar_flota("GET", f"/vehiculos/{clave}/ruta")   # cómo quedó el vehículo
+        if codigo != 200:
+            return jsonify({"servicio": "pedidos", "error": "flota no disponible"}), 503
+        try:
+            filas = leer_pedidos()
+        except psycopg.Error:
+            return jsonify({"servicio": "pedidos", "error": "la base de datos no está disponible"}), 503
     paradas = []
     for p in ruta["paradas"]:
         fila = filas.get(p["folio"]) or {}
@@ -476,7 +501,7 @@ def repartidor(clave):
             nota = f"rutas NO respondió ({type(e).__name__}): sin trazo del tramo"
     return jsonify({"servicio": "pedidos", "vehiculo": ruta["vehiculo"], "posicion": ruta["posicion"],
                     "almacen": ruta["almacen"], "ocupacion": ruta["ocupacion"], "motor": motor,
-                    "paradas": paradas, "tramo": tramo, "nota": nota})
+                    "paradas": paradas, "tramo": tramo, "nota": nota, "limpiadas": limpiadas})
 
 
 @app.patch("/pedidos/<folio>")
