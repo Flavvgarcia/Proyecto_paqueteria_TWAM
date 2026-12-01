@@ -12,6 +12,7 @@ PATCH /pedidos/<folio> -> cambia el estado: {"estado": "en_camino"} (solo pasos 
 Cada pedido aparta un vehículo en el servicio FLOTA (saga: si algo falla después, se libera).
 GET  /operador -> comprueba la clave de operador (para el "modo operador" de la página)
 GET  /repartidor/<vehiculo> -> (con clave de operador) paradas del vehículo en orden + el tramo que sigue
+GET  /metricas?dias=14 -> números del dashboard: pedidos por día, estado, medio, motor, clima, ingresos, flota
 """
 import hashlib
 import hmac
@@ -403,6 +404,87 @@ def seguimiento(folio):
         if codigo == 200 and d.get("parada"):
             pedido["parada"] = {**d["parada"], "estado_vehiculo": d["vehiculo"]["estado"]}
     return jsonify(con_siguientes(pedido))
+
+
+@app.get("/metricas")
+def metricas():
+    """Números del dashboard (GET /metricas?dias=14): todo sale de NUESTRA base en una sola
+    conexión, más el resumen de la flota. Lectura pública, como la lista de pedidos."""
+    try:
+        dias = int(request.args.get("dias", 14))
+    except ValueError:
+        dias = 14
+    dias = max(1, min(dias, 90))
+    # Pedidos del periodo: desde las 00:00 (hora de México) de hace `dias - 1` días.
+    desde = """creado_en >= ((now() AT TIME ZONE 'America/Mexico_City')::date - %s + 1)
+                             AT TIME ZONE 'America/Mexico_City'"""
+    # Solo si de verdad es un número: hay pedidos viejos (de antes de la validación) con basura.
+    numero_de = lambda campo: f"(CASE WHEN jsonb_typeof({campo}) = 'number' THEN ({campo})::text::numeric END)"
+    total, km = numero_de("tarifa->'total'"), numero_de("paquete->'distancia_km'")
+    contar = lambda expresion: (
+        "SELECT " + expresion + " AS clave, count(*) AS n FROM pedidos WHERE " + desde +
+        " GROUP BY 1 ORDER BY n DESC")
+    try:
+        with conectar() as conn:
+            resumen = conn.execute(f"""
+                SELECT count(*) AS total,
+                       count(*) FILTER (WHERE plan_b) AS plan_b,
+                       count(*) FILTER (WHERE estado = 'entregado') AS entregados,
+                       count(*) FILTER (WHERE estado <> 'cancelado') AS no_cancelados,
+                       COALESCE(sum({total}) FILTER (WHERE estado <> 'cancelado'), 0) AS ingresos,
+                       avg({total}) FILTER (WHERE estado <> 'cancelado') AS ticket,
+                       avg({km}) AS km_promedio,
+                       -- minutos de "registrado" a "entregado" (las fechas del historial están en hora de México)
+                       avg(extract(epoch FROM (
+                           (SELECT (e->>'fecha')::timestamp FROM jsonb_array_elements(historial) e
+                             WHERE e->>'estado' = 'entregado' LIMIT 1)
+                           - (creado_en AT TIME ZONE 'America/Mexico_City'))) / 60)
+                         FILTER (WHERE estado = 'entregado') AS minutos_entrega
+                FROM pedidos WHERE {desde}""", (dias,)).fetchone()
+            por_dia = conn.execute("""
+                SELECT to_char(d, 'YYYY-MM-DD') AS dia,
+                       count(p.folio) AS pedidos,
+                       count(p.folio) FILTER (WHERE p.estado = 'entregado') AS entregados
+                FROM generate_series((now() AT TIME ZONE 'America/Mexico_City')::date - %s + 1,
+                                     (now() AT TIME ZONE 'America/Mexico_City')::date, '1 day') d
+                LEFT JOIN pedidos p ON (p.creado_en AT TIME ZONE 'America/Mexico_City')::date = d
+                GROUP BY d ORDER BY d""", (dias,)).fetchall()
+            grupos = {
+                "estado": conn.execute(contar("estado"), (dias,)).fetchall(),
+                "medio": conn.execute(contar("medio"), (dias,)).fetchall(),
+                "prioridad": conn.execute(contar("paquete->>'prioridad'"), (dias,)).fetchall(),
+                # Con qué se calculó la ruta DE VERDAD (no lo que se pidió): plan->>'fuente'.
+                "ruta": conn.execute(contar("COALESCE(plan->>'fuente', 'sin_plan')"), (dias,)).fetchall(),
+                "motor_elegido": conn.execute(contar("COALESCE(paquete->>'motor', 'ors')"), (dias,)).fetchall(),
+                "clima": conn.execute(contar("paquete->>'clima'"), (dias,)).fetchall(),
+                "clima_fuente": conn.execute(contar("COALESCE(paquete->'clima_info'->>'fuente', 'manual')"),
+                                             (dias,)).fetchall(),
+            }
+    except psycopg.Error:
+        return jsonify({"servicio": "pedidos", "error": "la base de datos no está disponible"}), 503
+
+    # Flota: cómo están los vehículos AHORA (no depende del periodo). Si no responde, sin esa parte.
+    codigo, d = llamar_flota("GET", "/vehiculos")
+    flota = None
+    if codigo == 200:
+        en_uso = [v for v in d.get("vehiculos", []) if v["paradas"]]
+        flota = {"por_tipo": d.get("resumen", {}),
+                 "pedidos_por_vehiculo": round(sum(len(v["paradas"]) for v in en_uso) / len(en_uso), 2)
+                 if en_uso else None}
+
+    numero = lambda x, n=1: None if x is None else round(float(x), n)
+    return jsonify({
+        "servicio": "pedidos", "dias": dias, "desde": por_dia[0]["dia"] if por_dia else None,
+        "resumen": {
+            "total": resumen["total"], "entregados": resumen["entregados"], "plan_b": resumen["plan_b"],
+            "ingresos_mxn": numero(resumen["ingresos"], 2), "ticket_promedio_mxn": numero(resumen["ticket"], 2),
+            "km_promedio": numero(resumen["km_promedio"]),
+            "minutos_entrega_promedio": numero(resumen["minutos_entrega"]),
+        },
+        "por_dia": por_dia,
+        **{k: {f["clave"] or "sin_dato": f["n"] for f in filas} for k, filas in grupos.items()},
+        "flota": flota,
+    })
 
 
 @app.get("/operador")
