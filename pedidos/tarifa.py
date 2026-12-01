@@ -20,7 +20,9 @@ PRECIOS = {
     "dron":      (80,       12),
     "camioneta": (90,       12),
 }
-MULTIPLICADOR = {"normal": 1.0, "express": 1.3, "mismo_dia": 1.6}
+# De menos a más urgente: normal < mismo día < express (el más rápido: sale solo, sin
+# esperar a que se le sumen otros pedidos al vehículo; por eso es el más caro).
+MULTIPLICADOR = {"normal": 1.0, "mismo_dia": 1.3, "express": 1.8}
 EXTRA_FRAGIL = 25
 EXTRA_REFRIGERADO = 60
 PESO_INCLUIDO_KG = 5      # los primeros 5 kg van incluidos
