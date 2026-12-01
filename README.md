@@ -1,49 +1,82 @@
 # Plataforma de entregas — microservicios
 
-Backend de la plataforma de entregas. Recibe un paquete, mide la distancia real hasta el
-destino, recomienda el medio de transporte con un modelo de aprendizaje automático (árbol,
-random forest o red neuronal), aplica las reglas del negocio, calcula el plan de entrega
-y guarda el pedido con su folio para darle seguimiento.
+Backend de una plataforma de paquetería en Morelia. Recibe un paquete y hace lo siguiente:
 
-Corre como **cinco contenedores** con Docker Compose:
+- Mide la distancia real hasta el destino.
+- Consulta el clima a la hora de salida.
+- Recomienda el medio de transporte con un modelo de aprendizaje automático (árbol, random forest o red neuronal) y aplica las reglas del negocio.
+- **Acomoda el pedido en un vehículo de la flota**, junto con otros que van a la misma zona.
+- Calcula la ruta, la tarifa y el orden de entrega, y guarda el pedido con su folio para darle seguimiento.
+
+Las rutas se calculan con **OpenRouteService** o con **nuestro propio Dijkstra**, que corre sobre el
+mapa de calles de Morelia (OpenStreetMap). La página tiene un interruptor para elegir cuál usar.
+
+Corre como **ocho contenedores** con Docker Compose:
 
 ```
-                                 ┌──► recomendar :8002   (modelo + reglas)
+                                    ┌──► recomendar :8002  (modelos + reglas)
+                                    ├──► rutas :8003       (ORS + Dijkstra propio + 2-opt)
 navegador ──► gateway :8080 ──► pedidos :8001
-               (nginx)           ├──► rutas :8003        (OpenRouteService)
-                                 └──► db-pedidos         (PostgreSQL 16)
+               (nginx)              ├──► clima :8004       (Open-Meteo)
+                                    ├──► flota :8005 ──► rutas  (orden de paradas)
+                                    │      └──► db-flota        (PostgreSQL 16)
+                                    └──► db-pedidos             (PostgreSQL 16)
 ```
 
 El cliente solo conoce el **puerto 8080**. Los demás servicios viven en la red interna de
 Compose y no se publican hacia afuera.
 
+## Contenido
+
+- [Servicios](#servicios)
+- [Qué pasa al crear un pedido](#qué-pasa-al-crear-un-pedido)
+- [Requisitos y configuración](#requisitos)
+- [Cómo correrlo](#cómo-correrlo)
+- [La página y la vista del repartidor](#la-página)
+- [Flota: varios pedidos por vehículo](#flota-varios-pedidos-por-vehículo)
+- [Rutas: ORS, Dijkstra propio y 2-opt](#rutas-ors-dijkstra-propio-y-2-opt)
+- [Clima, tarifa e idempotencia](#clima)
+- [Rutas del gateway](#rutas-del-gateway)
+- [Fallos parciales](#fallos-parciales)
+- [Patrones de diseño](#patrones-de-diseño)
+- [Problemas comunes](#problemas-comunes)
+
 ## Servicios
 
 | Servicio | Qué hace | Tecnología |
 |---|---|---|
-| `gateway` | Sirve la página (`/`) y reparte las rutas de la API | nginx 1.27 |
-| `pedidos` | Valida el paquete, coordina a los demás servicios, genera el folio, guarda el pedido y maneja su estado | Flask + gunicorn + psycopg |
-| `recomendar` | Carga el modelo `.joblib`, calcula probabilidades y aplica `reglas.py` | Flask + gunicorn + scikit-learn 1.9.0 |
-| `rutas` | Mide la distancia por calle y calcula el plan de entrega (km, minutos, indicación) | Flask + gunicorn + OpenRouteService |
+| `gateway` | Sirve las páginas (`/` y `/repartidor.html`), reparte la API, CORS, límites de peticiones e ID de petición | nginx 1.27 |
+| `pedidos` | Valida el paquete y coordina a todos los servicios. También guarda el pedido, la tarifa, los estados y la vista del repartidor | Flask + gunicorn + psycopg |
+| `recomendar` | Carga los modelos `.joblib`, calcula probabilidades, aplica `reglas.py` y da alternativas | Flask + gunicorn + scikit-learn 1.9.0 |
+| `rutas` | Distancia por calle, plan de entrega, tramos con Dijkstra y orden de varias paradas | Flask + gunicorn + ORS + Dijkstra propio |
+| `clima` | Clima pronosticado a la hora de salida (despejado / lluvia / viento fuerte) | Flask + gunicorn + Open-Meteo |
+| `flota` | Inventario de vehículos: qué pedidos lleva cada uno, en qué orden y dónde va | Flask + gunicorn + psycopg |
 | `db-pedidos` | Base de datos **solo** de `pedidos` | PostgreSQL 16 |
+| `db-flota` | Base de datos **solo** de `flota` | PostgreSQL 16 |
 
 ## Qué pasa al crear un pedido
 
 ```
-0. pedidos valida el paquete campo por campo  ── con errores: 400, no se llama a nadie
-1. rutas mide la distancia real (km en auto)  ── el modelo decide con ella
-2. recomendar sugiere el medio                ── si no responde: plan B (camioneta)
-3. rutas calcula el plan para ese medio       ── si no responde: pedido sin plan
-4. pedidos guarda el pedido en PostgreSQL     ── estado "registrado"
+0.   pedidos valida el paquete campo por campo  ── con errores: 400, no se llama a nadie
+0.5  ¿ya se usó esta Idempotency-Key?           ── sí: se regresa el pedido original
+0.8  clima: pronóstico a la hora de salida      ── si no responde: se asume lluvia (lo prudente)
+1.   rutas mide la distancia real (km en auto)  ── el modelo decide con ella
+2.   recomendar sugiere el medio                ── si no responde: plan B (camioneta)
+2.5  flota acomoda el pedido en un vehículo     ── se suma a uno que va a esa zona o aparta uno libre
+3.   rutas calcula el plan para ese medio       ── si no responde: pedido sin plan
+3.5  pedidos calcula la tarifa                  ── con los km del plan
+4.   pedidos guarda el pedido en PostgreSQL     ── estado "registrado"
 ```
 
-Cada respuesta incluye un `recorrido` con los pasos que se siguieron (y en cuál falló algo).
+Cada respuesta incluye un `recorrido` con los pasos que se siguieron y en cuál falló algo.
+Si el paso 4 falla, se le devuelve el vehículo a flota (saga, ver [Flota](#flota-varios-pedidos-por-vehículo)).
 
 ## Requisitos
 
 - Docker Desktop abierto, con el motor corriendo (`docker version` debe mostrar la sección **Server**).
-- (Opcional) Una clave gratuita de [OpenRouteService](https://openrouteservice.org). Sin clave,
-  `rutas` estima la distancia (línea recta × 1.3) y lo indica con `"fuente": "estimado"`.
+- (Opcional) Una clave gratuita de [OpenRouteService](https://openrouteservice.org). Si no la pones,
+  `rutas` usa nuestro Dijkstra, y si tampoco puede, estima la distancia (línea recta × 1.3).
+  Siempre dice cuál usó en el campo `"fuente"`.
 
 ## Configuración (`.env`)
 
@@ -55,10 +88,12 @@ Copy-Item .env.example .env
 
 | Variable | Obligatoria | Para qué |
 |---|---|---|
-| `POSTGRES_PASSWORD` | **Sí** | Contraseña de la base de pedidos. Sin ella, Compose no arranca |
-| `POSTGRES_DB`, `POSTGRES_USER` | No (`pedidos`) | Nombre de la base y del usuario |
-| `ORS_API_KEY` | No | Clave de OpenRouteService. Sin ella, las distancias se estiman |
+| `POSTGRES_PASSWORD` | **Sí** | Contraseña de las dos bases (pedidos y flota). Sin ella, Compose no arranca |
+| `POSTGRES_DB`, `POSTGRES_USER` | No (`pedidos`) | Nombre de la base de pedidos y de su usuario |
+| `OPERADOR_CLAVE` | No | Clave para cambiar estados y entrar a la vista del repartidor. Vacía = nadie puede |
+| `ORS_API_KEY` | No | Clave de OpenRouteService |
 | `ALMACEN_LAT`, `ALMACEN_LNG` | No | Punto de salida. Por defecto, el TecNM Morelia (19.7229386, -101.1858201) |
+| `DESVIO_MAX_KM` | No (`3`) | Cuántos km extra se acepta desviar un vehículo para sumarle un pedido |
 
 ## Cómo correrlo
 
@@ -70,8 +105,223 @@ docker compose up --build -d
 
 Luego abre **http://localhost:8080**, llena el formulario y crea un pedido.
 
-Para apagarlo: `docker compose down`. Los pedidos se conservan en el volumen `datos-pedidos`
-(`docker compose down -v` **sí** los borra).
+> Al arrancar, `recomendar` tarda unos 20–30 s en cargar y "calentar" los modelos (el bosque pesa 51 MB).
+> Si su pastilla sale en rojo justo después de arrancar, espera un momento y dale a **Revisar**.
+
+Para apagarlo: `docker compose down`. Los pedidos y la flota se conservan en los volúmenes
+`datos-pedidos` y `datos-flota`. Con `docker compose down -v` **sí** se borran. Si vas a borrarlos,
+borra los dos juntos para que no queden desincronizados.
+
+### Mapa de calles (para Dijkstra)
+
+El mapa ya viene en el repositorio: `rutas/grafo/morelia.json.gz` (~1.7 MB). Son las calles de Morelia
+descargadas una sola vez de OpenStreetMap. Para volver a descargarlo, por ejemplo para actualizar las calles:
+
+```powershell
+docker compose run --rm -v "${PWD}/rutas/grafo:/app/grafo" rutas python grafo/descargar_grafo.py
+docker compose up -d --build rutas
+```
+
+`GET /salud/rutas` muestra cuántos nodos y tramos tiene el mapa cargado, o `"no descargado"` si no hay mapa.
+Datos del mapa: © colaboradores de OpenStreetMap, licencia [ODbL](https://www.openstreetmap.org/copyright).
+
+## La página
+
+**http://localhost:8080** tiene:
+
+- **Formulario del paquete**, con el interruptor **ORS / Dijkstra propio** para elegir con qué se calculan
+  la distancia, el plan y el orden de paradas. La página recuerda la elección.
+- **Resultado:** el medio, el vehículo, la tarifa con su desglose, el mapa de la ruta y una etiqueta
+  **"creado con ORS"** o **"creado con Dijkstra"**, según lo que de verdad se usó.
+- **Seguimiento por folio:** estado, historial, distancia, en qué parada va y el mapa.
+- **Modo operador** ("Soy operador"): con la clave de operador aparecen los botones para cambiar el estado.
+- **Pedidos recientes** y **flota**: qué lleva cada vehículo y cuánto espacio le queda.
+
+### Vista del repartidor
+
+**http://localhost:8080/repartidor.html**, o el botón "Soy repartidor →" del encabezado. Está pensada para el celular:
+
+1. El repartidor entra con la clave de operador y elige su vehículo (p. ej. `BICI-01`).
+2. Ve sus pedidos **en el orden de entrega** y la siguiente parada en grande: km, minutos y si es frágil, refrigerado o urgente.
+3. El **mapa** dibuja por calle el tramo de donde está a la siguiente parada (con Dijkstra o ORS, según
+   su interruptor). Las paradas que siguen salen numeradas.
+4. **"Salir a ruta"** despacha el vehículo con todos sus pedidos. Después, **"Entregado ✓"** (se toca dos
+   veces para no equivocarse) marca la parada y el siguiente tramo sale **desde ahí**, no desde el almacén.
+5. Con la última entrega, el vehículo queda libre y regresa al almacén.
+
+La vista se actualiza sola cada 30 s. También se limpia sola: si flota tiene una parada cuyo pedido ya está
+entregado, cancelado o ya no existe, la quita de la cola.
+
+## Estados del pedido
+
+```
+registrado ──► en_camino ──► entregado
+     │              │
+     └──────────────┴──► cancelado
+```
+
+- **Solo un operador** puede cambiar estados: `Authorization: Bearer <OPERADOR_CLAVE>`. Sin la clave
+  responde 401 y con una clave mala, 403. El seguimiento (`GET`) es público.
+- Cualquier otro cambio responde **409 Conflict** (por ejemplo, de `entregado` a `registrado`).
+- Pasar un pedido a `en_camino` **despacha su vehículo completo**: todos los pedidos que lleva pasan a `en_camino`.
+- Cada cambio se guarda en `historial` con su fecha (hora de México).
+- `GET` y `PATCH` regresan `siguientes`: a qué estados se puede pasar. La página arma los botones con eso.
+
+## Flota: varios pedidos por vehículo
+
+`flota` tiene su propia base (`db-flota`) con los vehículos y sus **paradas**: una por pedido, con su orden.
+La flota inicial se carga la primera vez:
+
+| Tipo | Vehículos | Cabe en total (suma de sus pedidos) |
+|---|---|---|
+| bicicleta | `BICI-01` … `BICI-05` | 8 kg · 40 L · 3 pedidos |
+| moto | `MOTO-01` … `MOTO-08` | 25 kg · 90 L · 5 pedidos |
+| camioneta | `CAM-01` … `CAM-04` | 1000 kg · 3000 L · 20 pedidos |
+| dron | `DRON-01`, `DRON-02` | 2.5 kg · 12 L · 1 pedido |
+
+**Cómo se acomoda un pedido nuevo:**
+
+1. Primero busca un vehículo del medio recomendado que **todavía no haya salido**, al que le quepa
+   y al que le cueste poco desviarse. Para medir el desvío usa la **inserción más barata**: meter la
+   parada N entre A y B cuesta `d(A,N) + d(N,B) − d(A,B)`, y se acepta si es ≤ `DESVIO_MAX_KM`.
+2. Si no hay, aparta uno libre.
+3. Si no hay vehículos de ese medio, prueba con las alternativas que dio el modelo, que también cumplen las reglas.
+4. Un pedido **express** va solo: no se le suman otros.
+5. Con cada pedido nuevo, `rutas` **reordena todas las paradas** del vehículo (ver 2-opt).
+
+```
+Estados del vehículo:
+    disponible ──1er pedido──► apartado ──despacho──► en_ruta
+        ▲            (se le suman más)                   │
+        └──────── entrega/cancelación de su ÚLTIMA parada ┘
+```
+
+La concurrencia la controla la base: `FOR UPDATE` al sumar a un vehículo y `SKIP LOCKED` al apartar
+uno libre. Así dos pedidos al mismo tiempo nunca pasan la capacidad ni se quedan con el mismo vehículo.
+
+**Saga orquestada:** `pedidos` coordina a `flota` y cada paso tiene su contrario para deshacerlo:
+
+| Paso en flota | Si después falla la base de pedidos, se deshace con |
+|---|---|
+| apartar lugar (`POST /asignaciones`) | liberar (`DELETE`) |
+| despachar (`PATCH` → `en_ruta`) | regresar (`PATCH` → `apartado`) |
+| entregar/cancelar (`DELETE`) | volver a poner la parada, y el vehículo donde estaba (`POST` de compensación) |
+
+Solo se deshace lo que hizo **esa** petición. Si otra petición ya había despachado el vehículo, no se toca.
+
+## Rutas: ORS, Dijkstra propio y 2-opt
+
+### Dos motores
+
+| Motor | Qué es | Cuándo se usa |
+|---|---|---|
+| **ORS** (OpenRouteService) | API externa con el mapa del mundo. Por defecto | Interruptor en "ORS" |
+| **Dijkstra propio** (`rutas/dijkstra.py`) | Nuestro algoritmo sobre el mapa de calles de Morelia | Interruptor en "Dijkstra", y como plan B si ORS falla |
+
+Cadena de respaldo según el motor elegido:
+
+```
+motor = ors       ORS ──falla──► Dijkstra ──sin mapa──► línea recta × 1.3 (estimado)
+motor = dijkstra  Dijkstra ──sin mapa──► ORS ──falla──► línea recta × 1.3 (estimado)
+```
+
+**Nuestro Dijkstra:**
+
+- El mapa es un grafo: los **nodos** son cruces y puntos de calle, y las **aristas** son tramos de calle.
+- El peso de cada arista son los **segundos** que tarda el vehículo (metros ÷ velocidad del tipo de calle),
+  así que la ruta más corta es la más **rápida**.
+- Respeta las calles de un solo sentido y las glorietas.
+- Usa una cola de prioridad (`heapq`): O((V + E) log V).
+- Para varias paradas hace un Dijkstra **de uno a muchos** por punto, en lugar de uno por cada par.
+- Se comprobó contra `networkx`: 200 de 200 rutas iguales.
+
+| Perfil | Medio | Velocidades (km/h) |
+|---|---|---|
+| auto | moto | avenida 45, calle residencial 25, periférico 80 |
+| carga | camioneta | 85 % de las de auto |
+| bici | bicicleta | 15 en cualquier calle (16 en ciclovía), sin autopistas |
+
+El dron no usa calles: va en línea recta (Haversine) a 70 km/h.
+
+### Orden de varias paradas (agente viajero)
+
+`POST /recorrido` ordena las paradas de un vehículo (`rutas/recorrido.py`). Hay dos pasos:
+
+1. **Vecino más cercano:** desde el almacén, ir siempre a la parada pendiente más cercana.
+2. **2-opt:** invertir cada tramo de la ruta si eso la acorta. Así se deshacen los cruces.
+
+Trabaja sobre una matriz de tiempos que calcula ORS (`/v2/matrix`) o nuestro Dijkstra. Comparado con fuerza
+bruta, da el orden óptimo en 151 de 200 casos, con ~1 % de diferencia promedio, y tarda milisegundos.
+
+### Planes por medio
+
+| Medio | ORS | Dijkstra |
+|---|---|---|
+| moto | `driving-car` (ORS no tiene perfil de motocicleta) | perfil `auto` |
+| camioneta | `driving-hgv` (vehículo de carga) | perfil `carga` |
+| bicicleta | `cycling-regular` | perfil `bici` |
+| dron | línea recta a 70 km/h | línea recta a 70 km/h |
+
+ORS se consulta en `https://api.heigit.org/openrouteservice`; el host anterior responde 410.
+Las respuestas se guardan 10 minutos en caché.
+
+## Clima
+
+`clima` consulta el pronóstico por hora de [Open-Meteo](https://open-meteo.com) (gratis, sin clave) para la
+**hora de salida** del pedido. Si esa hora ya pasó hoy, usa la de mañana. Lo traduce a las categorías del modelo:
+
+| Categoría | Cuándo |
+|---|---|
+| `lluvia` | ≥ 0.2 mm en esa hora, o un código de lluvia/nieve/tormenta |
+| `viento_fuerte` | viento ≥ 35 km/h o ráfagas ≥ 50 km/h |
+| `despejado` | todo lo demás |
+
+Guarda el pronóstico 1 hora en caché, así que hace a lo mucho ~24 consultas al día aunque haya cientos de
+pedidos. En el formulario, `clima: "auto"` lo consulta; también se puede elegir a mano.
+
+## Tarifa
+
+```
+total = (banderazo + km × precio_km + extras) × prioridad  +  seguro
+```
+
+| Medio | Banderazo | Por km |
+|---|---|---|
+| bicicleta | $35 | $6 |
+| moto | $45 | $8 |
+| dron | $80 | $12 |
+| camioneta | $90 | $12 |
+
+- **Extras:** frágil +$25, refrigerado +$60 y +$2 por kg arriba de 5 kg.
+- **Prioridad:** normal ×1.0, express ×1.3, mismo día ×1.6.
+- **Seguro:** 0.5 % del valor declarado. No se multiplica por la prioridad.
+- **Mínimo:** $50.
+
+Se guarda con su desglose: si cambian los precios, los pedidos viejos conservan lo que se les cotizó.
+
+## Idempotencia, ID de petición y seguridad
+
+- **Idempotency-Key:** la página manda un UUID por cada intento de crear un pedido. Si la misma clave
+  llega dos veces (doble clic, reintento por red lenta), **no se crea otro pedido**: se regresa el primero.
+  Si llega con un paquete diferente, responde 422. Lo garantiza un `UNIQUE` en la base y una huella SHA-256 del paquete.
+- **X-Request-ID:** el gateway le pone un ID a cada petición y todos los servicios lo escriben en sus logs.
+  Así se sigue una petición por todos los servicios:
+  ```powershell
+  docker compose logs | Select-String "ID_QUE_SALE_EN_LA_PAGINA"
+  ```
+- **Clave de operador:** se compara con `hmac.compare_digest`, que tarda lo mismo acierte o falle.
+- **Límites del gateway** (por IP):
+
+  | Qué | Límite |
+  |---|---|
+  | cambiar estado (`PATCH`) | 30/min |
+  | comprobar la clave (`/operador`) | 10/min |
+  | vista del repartidor | 60/min |
+
+  Al pasarse responde 429.
+- **CORS:** acepta fronts en `localhost` / `127.0.0.1` en cualquier puerto (p. ej. un Vite en `:5173`).
+  Para otro origen, agrégalo al `map $http_origin` de `gateway/nginx.conf`.
+- `/flota` desde afuera es **solo lectura**: apartar y liberar vehículos solo lo hace `pedidos` por la red interna.
 
 ## Cómo probarlo
 
@@ -83,14 +333,14 @@ Crear un pedido con el paquete de ejemplo:
 curl.exe -s -X POST http://localhost:8080/pedidos -H "Content-Type: application/json" -d "@paquete.json"
 ```
 
-Aunque `paquete.json` trae `"distancia_km": 12.64`, como también trae `destino`, pedidos la
-reemplaza por la distancia real que mide `rutas` (`"distancia_fuente": "openrouteservice"`).
+Aunque `paquete.json` trae `"distancia_km": 12.64`, también trae `destino`, así que pedidos la reemplaza
+por la distancia real que mide `rutas`.
 
-Seguimiento y cambio de estado (cambia `FOLIO` por uno real):
+Seguimiento y cambio de estado (cambia `FOLIO` y `TU_CLAVE`):
 
 ```powershell
 curl.exe -s http://localhost:8080/pedidos/FOLIO
-curl.exe -s -X PATCH http://localhost:8080/pedidos/FOLIO -H "Content-Type: application/json" -d '{"estado":"en_camino"}'
+curl.exe -s -X PATCH http://localhost:8080/pedidos/FOLIO -H "Content-Type: application/json" -H "Authorization: Bearer TU_CLAVE" -d '{"estado":"en_camino"}'
 ```
 
 Validación (responde 400 con todos los errores juntos):
@@ -99,41 +349,33 @@ Validación (responde 400 con todos los errores juntos):
 curl.exe -s -X POST http://localhost:8080/pedidos -H "Content-Type: application/json" -d '{"peso_kg":-1,"hora_salida":30,"clima":"nieve"}'
 ```
 
-Salud de cada servicio (también se ve en las pastillas de la página):
+Dijkstra contra ORS en el mismo tramo, y la ruta de un vehículo:
 
 ```powershell
-curl.exe -s http://localhost:8080/salud/pedidos
-curl.exe -s http://localhost:8080/salud/recomendar
-curl.exe -s http://localhost:8080/salud/rutas
+curl.exe -s "http://localhost:8080/comparar?dlat=19.7024&dlng=-101.1923&medio=moto"
+curl.exe -s http://localhost:8080/repartidor/BICI-01 -H "Authorization: Bearer TU_CLAVE"
 ```
 
-### Fallos parciales
-
-Ningún servicio caído tumba a `pedidos`:
-
-| Qué se apaga | Qué pasa |
-|---|---|
-| `docker compose stop recomendar` | 503 con `plan_b: true` y medio por defecto (camioneta) |
-| `docker compose stop rutas` | Usa la distancia escrita a mano si viene (`"fuente": "manual"`); si no, plan B. El pedido queda sin plan |
-| ORS sin clave o sin cuota | `rutas` estima y lo indica (`"fuente": "estimado"`) |
-| `db-pedidos` | 503 claro; no se inventa un folio que no se guardó |
-
-Para volver a encenderlo: `docker compose start <servicio>`.
-
-## Rutas (a través del gateway)
+## Rutas del gateway
 
 | Método y ruta | Destino | Respuesta |
 |---|---|---|
-| `GET /` | gateway | Página del panel |
-| `POST /pedidos` | pedidos | Pedido creado (201), plan B (503) o datos inválidos (400) |
+| `GET /` | gateway | Página principal |
+| `GET /repartidor.html` | gateway | Vista del repartidor |
+| `POST /pedidos` | pedidos | Pedido creado (201), plan B (503) o datos inválidos (400). Acepta `Idempotency-Key` |
 | `GET /pedidos` | pedidos | Últimos 50 pedidos |
-| `GET /pedidos/<folio>` | pedidos | Seguimiento: estado, historial, distancia y plan (404 si no existe) |
-| `PATCH /pedidos/<folio>` | pedidos | Cambia el estado (`{"estado": "en_camino"}`) |
-| `GET /salud/pedidos` | pedidos → `/salud` | Estado del servicio y de la base |
-| `GET /salud/recomendar` | recomendar → `/salud` | Estado del servicio y modelos |
-| `GET /salud/rutas` | rutas → `/salud` | Estado del servicio, si hay clave de ORS y el almacén |
-| `POST /sugerir` | recomendar | Sugerencia directa (solo para depurar) |
-| `POST /plan` | rutas | Plan directo, p. ej. `{"medio":"moto","destino":{"lat":19.70,"lng":-101.19}}` (solo para depurar) |
+| `GET /pedidos/<folio>` | pedidos | Seguimiento: estado, historial, distancia, plan, vehículo y parada (404 si no existe) |
+| `PATCH /pedidos/<folio>` | pedidos | Cambia el estado (`{"estado": "en_camino"}`). **Operador** |
+| `GET /operador` | pedidos | Comprueba la clave de operador |
+| `GET /repartidor/<vehículo>?motor=dijkstra` | pedidos | Paradas del vehículo en orden y el tramo actual. **Operador** |
+| `GET /flota` | flota → `/vehiculos` | Inventario: cada vehículo con sus paradas y ocupación (solo lectura) |
+| `GET /clima?hora=15` | clima | Clima a esa hora en el almacén (o en `&lat=..&lng=..`) |
+| `POST /plan` | rutas | Plan directo: `{"medio":"moto","destino":{...},"motor":"dijkstra"}` |
+| `POST /recorrido` | rutas | Orden de varias paradas: `{"medio":"moto","paradas":[{"id":"A","lat":..,"lng":..}]}` |
+| `POST /tramo` | rutas | Un tramo solo con nuestro Dijkstra |
+| `GET /comparar?dlat=..&dlng=..&medio=..` | rutas | El mismo tramo con Dijkstra y con ORS |
+| `POST /sugerir` | recomendar | Sugerencia directa del modelo (para depurar) |
+| `GET /salud/<servicio>` | cada servicio | `pedidos`, `recomendar`, `rutas`, `clima`, `flota` |
 
 ### Cuerpo de `POST /pedidos`
 
@@ -149,37 +391,38 @@ Ver `paquete.json`. Campos:
 | `fragil`, `refrigerado` | 0 o 1 |
 | `prioridad` | `normal`, `express`, `mismo_dia` |
 | `zona_destino` | `centro`, `residencial`, `periferia`, `rural` |
-| `clima` | `despejado`, `lluvia`, `viento_fuerte` |
+| `clima` | Opcional: `auto` (por defecto, lo consulta `clima`), `despejado`, `lluvia`, `viento_fuerte` |
 | `trafico` | `bajo`, `medio`, `alto` |
-| `destino` | `{"lat": .., "lng": ..}`. Con él se mide la distancia y se calcula el plan |
+| `destino` | `{"lat": .., "lng": ..}`. Con él se mide la distancia, se calcula el plan y se agrupa en la flota |
 | `distancia_km` | Solo se usa si no hay destino (o si `rutas` no responde). Obligatoria si no hay destino |
 | `modelo` | Opcional: `arbol` (por defecto), `bosque`, `red` |
+| `motor` | Opcional: `ors` (por defecto) o `dijkstra` |
 
 Los máximos salen de la camioneta (`recomendar/reglas.py`): si ni ella puede llevarlo, ningún medio puede.
 
-## Estados del pedido
+## Fallos parciales
 
-```
-registrado ──► en_camino ──► entregado
-     │              │
-     └──────────────┴──► cancelado
-```
+Ningún servicio caído tumba a `pedidos`:
 
-- Cualquier otro cambio responde **409 Conflict** (por ejemplo, de `entregado` a `registrado`).
-- Cada cambio se guarda en `historial` con su fecha (hora de México).
-- `GET` y `PATCH` regresan `siguientes`: a qué estados se puede pasar. La página arma los botones con eso.
-
-## Distancia y plan de entrega
-
-- **Distancia para el modelo:** km por calle en auto (`driving-car`) desde el almacén hasta el destino.
-- **Plan de entrega:** depende del medio elegido.
-
-| Medio | Cómo se calcula |
+| Qué se apaga | Qué pasa |
 |---|---|
-| moto | ORS `driving-car` (ORS no tiene perfil de motocicleta) |
-| camioneta | ORS `driving-hgv` (vehículo de carga) |
-| bicicleta | ORS `cycling-regular` |
-| dron | Línea recta (fórmula de Haversine) a 70 km/h; no usa API |
+| `recomendar` | 503 con `plan_b: true` y el medio por defecto (camioneta) |
+| `rutas` | Usa la distancia escrita a mano si viene; si no, plan B. El pedido queda sin plan |
+| ORS (sin clave, sin cuota o caído) | Nuestro Dijkstra; si no hay mapa, estimado (línea recta × 1.3) |
+| `clima` | Se asume lluvia y queda marcado como "supuesto" (así el dron no vuela con un clima que nadie revisó) |
+| `flota` | El pedido se crea sin vehículo; se le busca uno al despacharlo |
+| `db-pedidos` | 503 claro; no se inventa un folio que no se guardó, y se le devuelve el lugar a flota |
+
+Apágalos con `docker compose stop <servicio>` y vuelve a encenderlos con `docker compose start <servicio>`.
+
+Los tiempos de espera están escalonados para que un servicio lento no tumbe al que lo llama:
+
+| Llamada | Espera máxima |
+|---|---|
+| rutas → ORS | 4 s |
+| pedidos → rutas | 8 s |
+| flota → rutas | 10 s |
+| pedidos → flota | 12 s |
 
 ## Modelos
 
@@ -189,63 +432,78 @@ Van en `recomendar/modelo/`:
 |---|---|---|
 | Árbol de decisión | `modelo_medios.joblib` (~14 KB) | Sí |
 | Red neuronal (MLP) | `modelo_red.joblib` (~140 KB) | Sí |
-| Random forest | `modelo_bosque.joblib` (~51 MB) | **No** (excede el tamaño razonable para GitHub) |
+| Random forest | `modelo_bosque.joblib` (~51 MB) | **No** (demasiado pesado para GitHub) |
 
 Si falta el bosque, `recomendar` responde con un error claro al elegirlo y `pedidos` usa el plan B;
-los demás modelos siguen funcionando. Para usarlo, copia `modelo_bosque.joblib` a
-`recomendar/modelo/` y reconstruye con `docker compose up --build -d`.
+los demás modelos siguen funcionando. Para usarlo, copia `modelo_bosque.joblib` a `recomendar/modelo/`
+y reconstruye con `docker compose up --build -d`.
 
-Los modelos se entrenaron con **scikit-learn 1.9.0**; `recomendar/requirements.txt` fija esa
-versión para que carguen sin problemas.
+Además del medio, `recomendar` regresa las **alternativas**: los otros medios que cumplen las reglas, en el
+orden de probabilidad del modelo. `flota` las usa si no hay vehículos del medio recomendado. Los modelos
+se entrenaron con **scikit-learn 1.9.0**, y `recomendar/requirements.txt` fija esa versión.
 
 ## Patrones de diseño
 
 | Patrón | Dónde |
 |---|---|
 | API Gateway | `gateway/nginx.conf`: una sola puerta de entrada |
-| Database per service | `db-pedidos` solo la usa `pedidos` |
-| Fallo parcial / plan B | `pedidos`: si un servicio falla, el pedido se crea igual o falla con un error claro |
+| Database per service | `db-pedidos` solo la usa `pedidos`; `db-flota` solo la usa `flota` |
+| Saga orquestada | `pedidos` coordina a `flota`; cada paso tiene su compensación |
+| Fallo parcial / plan B | Si un servicio falla, el pedido se crea igual o falla con un error claro |
+| Idempotencia | `Idempotency-Key` + `UNIQUE` en la base |
+| Correlation ID | `X-Request-ID` en todos los logs (`id_peticion.py`) |
 | Strategy | `rutas`: `EntregaPorCalle` y `EntregaDron` planean con la misma interfaz |
-| Adapter | `rutas.ClienteORS`: traduce la respuesta de ORS (metros, segundos) a km y minutos |
+| Adapter | `rutas.ClienteORS`: traduce la respuesta de ORS (metros, segundos, polyline) a km, minutos y trazo |
 | Fábrica simple | `rutas.MEDIOS`: del nombre del medio a la estrategia que lo planea |
+| Caché | `rutas` (ORS, 10 min) y `clima` (pronóstico, 1 h) |
 
 ## Estructura
 
 ```
-docker-compose.yml          los cinco servicios
+docker-compose.yml          los ocho servicios
 .env.example                plantilla de variables (el .env real no se sube)
 paquete.json                paquete de ejemplo para pruebas
 gateway/
-  nginx.conf                rutas del gateway
-  html/index.html           panel: crear pedido, seguimiento, estados, recientes
+  nginx.conf                rutas, CORS, límites, ID de petición, DNS dinámico
+  html/index.html           página principal: crear pedido, seguimiento, operador, flota
+  html/repartidor.html      vista del repartidor
 pedidos/
-  app.py                    API de pedidos
+  app.py                    API de pedidos (orquesta a los demás)
   validacion.py             reglas de cada campo
-  gunicorn.conf.py          servidor de producción (crea la tabla al arrancar)
-  Dockerfile, requirements.txt
+  tarifa.py                 fórmula y precios
 recomendar/
-  app.py, reglas.py
-  gunicorn.conf.py          precarga los modelos al arrancar
+  app.py, reglas.py         modelos + reglas del negocio
   modelo/                   archivos .joblib
-  Dockerfile, requirements.txt
 rutas/
-  app.py                    ORS + plan de entrega
-  gunicorn.conf.py
-  Dockerfile, requirements.txt
+  app.py                    ORS, plan, distancia, tramo, comparar
+  dijkstra.py               nuestro Dijkstra (grafo, nodo más cercano, matriz)
+  recorrido.py              vecino más cercano + 2-opt
+  grafo/descargar_grafo.py  descarga las calles de OpenStreetMap
+  grafo/morelia.json.gz     el mapa de calles ya descargado
+clima/
+  app.py                    Open-Meteo → despejado / lluvia / viento_fuerte
+flota/
+  app.py                    vehículos, paradas, inserción más barata, despacho
 actividades/                informes individuales
 ```
 
-`python app.py` sigue funcionando dentro de cada servicio para probarlo sin Docker
-(servidor de desarrollo de Flask). En Docker, cada servicio corre con **gunicorn** (2 workers).
+Cada servicio tiene su `Dockerfile`, `requirements.txt`, `gunicorn.conf.py` e `id_peticion.py`.
+En Docker corren con **gunicorn**. `python app.py` sigue funcionando para probarlos sin Docker.
 
 ## Problemas comunes
 
 | Síntoma | Causa y solución |
 |---|---|
 | `falta POSTGRES_PASSWORD en el archivo .env` | No existe el `.env` o no tiene la contraseña. Ver [Configuración](#configuración-env) |
-| `pedidos` se reinicia: `password authentication failed` | El volumen se creó con otra contraseña (Postgres solo la lee la primera vez). Cámbiala dentro de la base: `docker compose exec db-pedidos psql -U pedidos -d pedidos -c "ALTER USER pedidos PASSWORD 'tu_clave';"` |
-| Las pastillas de `rutas` o `recomendar` en rojo después de reconstruir | nginx se quedó con las IPs viejas: `docker compose restart gateway` |
+| `password authentication failed` | El volumen se creó con otra contraseña (Postgres solo la lee la primera vez). Cámbiala dentro de la base: `docker compose exec db-pedidos psql -U pedidos -d pedidos -c "ALTER USER pedidos PASSWORD 'tu_clave';"` (igual con `db-flota` y el usuario `flota`) |
+| La pastilla de `recomendar` en rojo al arrancar | Está cargando los modelos: espera 20–30 s y dale a **Revisar** |
+| Un servicio en rojo después de cambiar su código | Reconstrúyelo: `docker compose up -d --build <servicio>`. Si cambiaste `requirements.txt`, el `--build` es obligatorio |
+| Las etiquetas dicen "creado con ORS (no había mapa para Dijkstra)" | Falta `rutas/grafo/morelia.json.gz`. Ver [Mapa de calles](#mapa-de-calles-para-dijkstra) |
+| ORS responde 410 "Deprecated" | El `ORS_URL` apunta al host viejo. Bórralo del `.env` para usar el de por defecto |
+| Muchos pedidos en plan B | Revisa `docker compose logs rutas`: ahí sale cuánto tarda ORS en cada llamada |
+| El repartidor ve pedidos que ya se entregaron | Las bases se desincronizaron (p. ej. se borró una y la otra no). La vista los quita sola al abrirla |
 | `"el cuerpo debe ser JSON"` desde PowerShell | Las comillas: usa `'{"campo":1}'` (sin `\"`) o un archivo con `-d "@archivo.json"` |
+| Error de CORS desde otro front | Su origen no está en la lista del gateway; agrégalo al `map $http_origin` |
 | La página no muestra los cambios | Recarga sin caché: **Ctrl+F5** |
 
 ## Versión anterior (monolito Django)
@@ -258,12 +516,20 @@ los primeros microservicios está en:
 
 ## Limitaciones conocidas
 
-- No hay autenticación ni HTTPS: cualquiera que llegue al puerto 8080 puede crear pedidos y cambiar estados.
-- La clave gratuita de ORS tiene cuota diaria; al agotarse, las distancias se estiman.
-- `zona_destino` y `clima` se capturan a mano.
+- No hay HTTPS ni usuarios: crear pedidos y ver el seguimiento es público, y los cambios de estado usan una
+  sola clave de operador compartida (también para los repartidores).
+- La clave gratuita de ORS tiene cuota diaria. Al agotarse, se usa nuestro Dijkstra.
+- Dos pedidos simultáneos a la misma zona pueden quedar en vehículos distintos (cada uno aparta el suyo);
+  los siguientes ya se suman.
+- En la vista del repartidor solo el tramo actual va por calle; los siguientes se dibujan como líneas punteadas.
+- Las claves de idempotencia no caducan.
+- El mapa de calles es una foto del día en que se descargó; las calles nuevas no aparecen hasta volver a descargarlo.
+- `zona_destino` y `trafico` se capturan a mano.
 - El modelo se entrenó con datos sintéticos; sus decisiones son tan buenas como ese dataset.
 
 ## Mejoras futuras
 
+- Dashboard de métricas: pedidos por estado, ocupación de la flota, uso de ORS contra Dijkstra.
+- Asistente conversacional entrenado con el corpus del proyecto.
+- Usuarios por repartidor (en lugar de la clave compartida) y HTTPS.
 - Dataset con días festivos y coordenadas en lugar de zona; reentrenar los modelos.
-- API de clima opcional, con la captura manual como alternativa.
