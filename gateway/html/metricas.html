@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Métricas de entregas</title>
+  <style>
+    :root {
+      /* Mismos colores de la plataforma (index.html) */
+      --fondo: #f3f5f8;
+      --tarjeta: #ffffff;
+      --texto: #1b2430;
+      --suave: #5f6b7a;
+      --borde: #dde3ea;
+      --acento: #1f6feb;
+      --acento-suave: #e8f0fe;
+      --ok: #137a3f;
+      --aviso: #9a5b00;
+      --aviso-suave: #fff3dc;
+      /* Gráficas: paleta categórica validada (orden fijo, nunca cíclico) y tintas de texto */
+      --serie-1: #257de0;   /* azul */
+      --serie-2: #f47230;   /* naranja */
+      --serie-3: #00b894;   /* aqua */
+      --serie-4: #f2a600;   /* amarillo */
+      --serie-1-pista: #cce3fd;   /* el mismo azul, paso claro: fondo de los medidores */
+      --rejilla: #e7e7e7;
+      --eje: #c2c2c2;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: var(--fondo); color: var(--texto); line-height: 1.45; }
+    header { background: #14213d; color: #fff; padding: 16px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; }
+    header h1 { margin: 0; font-size: 1.25rem; }
+    header p { margin: 0; font-size: .82rem; opacity: .75; }
+    header nav { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
+    .boton-claro { background: transparent; border: 1px solid rgba(255,255,255,.35); color: #fff; border-radius: 6px; padding: 5px 10px; font: inherit; font-size: .8rem; text-decoration: none; cursor: pointer; }
+
+    main { max-width: 1100px; margin: 20px auto 40px; padding: 0 16px; display: grid; gap: 16px; }
+
+    /* Filtro de periodo: una sola fila, arriba de todo */
+    .filtros { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+    .periodo { display: inline-flex; background: var(--tarjeta); border: 1px solid var(--borde); border-radius: 8px; padding: 3px; gap: 2px; flex-wrap: wrap; }
+    .periodo button { border: 0; background: transparent; font: inherit; font-size: .85rem; padding: 6px 12px; border-radius: 6px; cursor: pointer; color: var(--suave); }
+    .periodo button:hover { background: var(--fondo); }
+    .periodo button[aria-pressed="true"] { background: var(--acento-suave); color: var(--acento); font-weight: 600; }
+    .periodo button:focus-visible, .enlace:focus-visible { outline: 2px solid var(--acento); outline-offset: 1px; }
+    .actualizado { font-size: .8rem; color: var(--suave); }
+    .enlace { background: none; border: 0; padding: 0; color: var(--acento); font: inherit; font-size: .82rem; cursor: pointer; text-decoration: underline; }
+
+    .tarjeta { background: var(--tarjeta); border: 1px solid var(--borde); border-radius: 12px; padding: 18px 20px; min-width: 0; }
+    .tarjeta h2 { margin: 0; font-size: 1rem; }
+    .tarjeta .sub { margin: 2px 0 14px; font-size: .82rem; color: var(--suave); }
+    .rejilla-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .cargando { opacity: .55; transition: opacity .15s; }
+
+    /* Cifra principal + fila de indicadores */
+    .resumen { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 3fr); gap: 16px; }
+    .heroe .valor { font-size: 3.4rem; font-weight: 600; line-height: 1.05; margin: 6px 0 4px; }
+    .heroe .detalle { font-size: .88rem; color: var(--suave); margin: 0; }
+    .indicadores { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .indicador { background: var(--tarjeta); border: 1px solid var(--borde); border-radius: 12px; padding: 14px 16px; }
+    .indicador .etiqueta { font-size: .8rem; color: var(--suave); margin: 0; }
+    .indicador .valor { font-size: 1.55rem; font-weight: 600; margin: 2px 0 0; }
+    .indicador .nota { font-size: .76rem; color: var(--suave); margin: 2px 0 0; }
+
+    /* Columnas (pedidos por día) */
+    .columnas svg { display: block; width: 100%; height: 220px; overflow: visible; }
+    .columnas .tick { font-size: 11px; fill: var(--suave); font-variant-numeric: tabular-nums; }
+    .columnas .valor-cima { font-size: 11px; fill: var(--texto); font-weight: 600; }
+    .columnas .barra { fill: var(--serie-1); }
+    .columnas .zona:hover + .barra, .columnas .zona:focus + .barra { fill: #1b64be; }
+    .columnas .zona { fill: transparent; cursor: default; outline: none; }
+
+    /* Barra segmentada alta (estado de los pedidos) */
+    .segmentada { display: flex; gap: 2px; height: 28px; margin: 4px 0 10px; }
+    .segmentada div { border-radius: 4px; display: flex; align-items: center; padding: 0 8px; font-size: .78rem; font-weight: 600; color: #fff; min-width: 0; white-space: nowrap; overflow: visible; outline: none; }
+    .segmentada div:hover, .segmentada div:focus { filter: brightness(1.08); box-shadow: 0 0 0 2px var(--tarjeta), 0 0 0 3px var(--eje); }
+    .leyenda { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: .8rem; color: var(--suave); margin: 0; padding: 0; list-style: none; }
+    .leyenda li { display: inline-flex; align-items: center; gap: 6px; }
+    .leyenda i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+    .leyenda b { color: var(--texto); font-weight: 600; }
+
+    /* Barras horizontales ordenadas */
+    .barras { display: grid; gap: 8px; }
+    .barras .fila { display: grid; grid-template-columns: minmax(90px, 34%) 1fr; gap: 10px; align-items: center; font-size: .84rem; outline: none; }
+    .barras .nombre { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .barras .pista { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .barras .barra { height: 16px; border-radius: 0 4px 4px 0; background: var(--serie-1); min-width: 2px; flex: none; }
+    .barras .fila:hover .barra, .barras .fila:focus .barra { background: #1b64be; }
+    .barras .cifra { font-size: .8rem; color: var(--texto); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .barras .cifra small { color: var(--suave); }
+
+    /* Medidores (flota) */
+    .medidores { display: grid; gap: 12px; }
+    .medidor .cabeza { display: flex; justify-content: space-between; gap: 8px; font-size: .84rem; }
+    .medidor .cabeza span:last-child { color: var(--suave); font-variant-numeric: tabular-nums; }
+    .medidor .pista { height: 8px; border-radius: 999px; background: var(--serie-1-pista); margin-top: 5px; overflow: hidden; }
+    .medidor .lleno { height: 100%; border-radius: 999px; background: var(--serie-1); }
+    .medidor .lleno.alto { background: #f2a600; }
+    .medidor .detalle { font-size: .76rem; color: var(--suave); margin-top: 3px; }
+
+    details.tabla { margin-top: 12px; font-size: .8rem; }
+    details.tabla summary { cursor: pointer; color: var(--acento); }
+    details.tabla table { border-collapse: collapse; margin-top: 6px; width: 100%; font-variant-numeric: tabular-nums; }
+    details.tabla th, details.tabla td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--borde); }
+    details.tabla td:not(:first-child), details.tabla th:not(:first-child) { text-align: right; }
+    .vacio { color: var(--suave); font-size: .88rem; margin: 0; }
+    .aviso { background: var(--aviso-suave); color: var(--aviso); border-radius: 8px; padding: 10px 12px; font-size: .85rem; margin: 0; }
+
+    /* Tooltip único para todas las gráficas */
+    .tooltip { position: fixed; z-index: 10; pointer-events: none; background: #14213d; color: #fff; padding: 8px 10px; border-radius: 8px; font-size: .8rem; box-shadow: 0 4px 14px rgba(0,0,0,.18); opacity: 0; transition: opacity .1s; max-width: 240px; }
+    .tooltip.visible { opacity: 1; }
+    .tooltip strong { display: block; font-size: .95rem; }
+    .tooltip span { opacity: .8; }
+
+    @media (max-width: 860px) {
+      .resumen, .rejilla-2 { grid-template-columns: 1fr; }
+      .indicadores { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (prefers-reduced-motion: reduce) { .cargando, .tooltip { transition: none; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Métricas de entregas</h1>
+      <p>Cómo va la plataforma: pedidos, flota, motores de rutas y clima</p>
+    </div>
+    <nav>
+      <a class="boton-claro" href="index.html">← Plataforma</a>
+      <a class="boton-claro" href="repartidor.html">Vista del repartidor</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="filtros">
+      <div class="periodo" role="group" aria-label="Periodo">
+        <button type="button" data-dias="1">Hoy</button>
+        <button type="button" data-dias="7">7 días</button>
+        <button type="button" data-dias="14">14 días</button>
+        <button type="button" data-dias="30">30 días</button>
+        <button type="button" data-dias="90">90 días</button>
+      </div>
+      <span class="actualizado" id="actualizado" aria-live="polite"></span>
+      <button type="button" class="enlace" id="btn-actualizar">Actualizar</button>
+    </div>
+
+    <p class="aviso" id="error" hidden></p>
+
+    <div id="contenido">
+      <section class="resumen">
+        <div class="tarjeta heroe">
+          <h2>Pedidos</h2>
+          <p class="valor" id="heroe">—</p>
+          <p class="detalle" id="heroe-detalle"></p>
+        </div>
+        <div class="indicadores" id="indicadores"></div>
+      </section>
+
+      <section class="tarjeta" style="margin-top:16px">
+        <h2>Pedidos por día</h2>
+        <p class="sub" id="sub-dias">Pedidos creados cada día (hora de México)</p>
+        <div class="columnas" id="por-dia"></div>
+        <div id="tabla-dia"></div>
+      </section>
+
+      <div class="rejilla-2" style="margin-top:16px">
+        <section class="tarjeta">
+          <h2>Estado de los pedidos</h2>
+          <p class="sub">Cómo van los pedidos del periodo</p>
+          <div id="estado"></div>
+        </section>
+        <section class="tarjeta">
+          <h2>Flota ahora</h2>
+          <p class="sub" id="sub-flota">Vehículos ocupados (cargando o en ruta) de cada tipo</p>
+          <div id="flota"></div>
+        </section>
+        <section class="tarjeta">
+          <h2>Medio asignado</h2>
+          <p class="sub">Lo que decidió el modelo (más las reglas) para cada pedido</p>
+          <div id="medio"></div>
+        </section>
+        <section class="tarjeta">
+          <h2>Con qué se calculó la ruta</h2>
+          <p class="sub" id="sub-ruta">Lo que de verdad se usó, no solo lo que se pidió</p>
+          <div id="ruta"></div>
+        </section>
+        <section class="tarjeta">
+          <h2>Clima a la hora de salida</h2>
+          <p class="sub" id="sub-clima">Categoría con la que decidió el modelo</p>
+          <div id="clima"></div>
+        </section>
+        <section class="tarjeta">
+          <h2>Prioridad</h2>
+          <p class="sub">Normal, mismo día o express (el más rápido)</p>
+          <div id="prioridad"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <div class="tooltip" id="tooltip" role="tooltip"></div>
+
+  <script>
+    // ---------- Utilidades ----------
+    // Crea un elemento. Los textos van con textContent (nunca innerHTML): un dato raro no se vuelve código.
+    function el(etiqueta, atributos, ...hijos) {
+      const nodo = document.createElement(etiqueta);
+      for (const [k, v] of Object.entries(atributos || {})) {
+        if (k === "texto") nodo.textContent = v;
+        else if (k === "estilo") Object.assign(nodo.style, v);
+        else if (v !== null && v !== undefined && v !== false) nodo.setAttribute(k, v);
+      }
+      for (const h of hijos) if (h != null) nodo.append(h);
+      return nodo;
+    }
+    const SVG = "http://www.w3.org/2000/svg";
+    function svg(etiqueta, atributos, texto) {
+      const nodo = document.createElementNS(SVG, etiqueta);
+      for (const [k, v] of Object.entries(atributos || {})) nodo.setAttribute(k, v);
+      if (texto != null) nodo.textContent = texto;
+      return nodo;
+    }
+    const entero = (n) => Number(n || 0).toLocaleString("es-MX");
+    const pesos = (n) => n == null ? "—" : "$" + Number(n).toLocaleString("es-MX", { maximumFractionDigits: n >= 1000 ? 0 : 2 });
+    const pct = (parte, total) => total ? Math.round(parte / total * 100) + " %" : "—";
+    const guardado = {
+      leer(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+      poner(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* nada */ } },
+    };
+
+    // Nombres legibles (las claves vienen de la API)
+    const NOMBRES = {
+      estado: { registrado: "Registrado", en_camino: "En camino", entregado: "Entregado", cancelado: "Cancelado" },
+      medio: { bicicleta: "Bicicleta", moto: "Moto", camioneta: "Camioneta", dron: "Dron" },
+      ruta: { openrouteservice: "ORS", dijkstra: "Dijkstra propio", linea_recta: "Línea recta (dron)",
+              estimado: "Estimado (sin calles)", sin_plan: "Sin plan" },
+      clima: { despejado: "Despejado", lluvia: "Lluvia", viento_fuerte: "Viento fuerte" },
+      prioridad: { normal: "Normal", mismo_dia: "Mismo día", express: "Express" },
+      clima_fuente: { "open-meteo": "Open-Meteo", manual: "a mano", supuesto: "supuesto (clima no respondió)" },
+      tipo: { bicicleta: "Bicicletas", moto: "Motos", camioneta: "Camionetas", dron: "Drones" },
+    };
+    // "sin_dato": pedidos viejos, de antes de que existiera ese campo.
+    const nombre = (grupo, clave) => (NOMBRES[grupo] || {})[clave] || (clave === "sin_dato" ? "Sin dato (pedidos viejos)" : clave);
+
+    // ---------- Tooltip (uno para todas las gráficas; mismo contenido con mouse y con teclado) ----------
+    const tooltip = document.getElementById("tooltip");
+    function conTooltip(nodo, valor, etiqueta) {
+      nodo.setAttribute("tabindex", "0");
+      nodo.setAttribute("aria-label", etiqueta + ": " + valor);
+      const mostrar = (x, y) => {
+        tooltip.replaceChildren(el("strong", { texto: valor }), el("span", { texto: etiqueta }));
+        tooltip.classList.add("visible");
+        const ancho = tooltip.offsetWidth, alto = tooltip.offsetHeight;
+        tooltip.style.left = Math.min(Math.max(8, x - ancho / 2), innerWidth - ancho - 8) + "px";
+        tooltip.style.top = Math.max(8, y - alto - 12) + "px";
+      };
+      nodo.addEventListener("pointermove", (ev) => mostrar(ev.clientX, ev.clientY));
+      nodo.addEventListener("focus", () => { const r = nodo.getBoundingClientRect(); mostrar(r.left + r.width / 2, r.top); });
+      for (const ev of ["pointerleave", "blur"]) nodo.addEventListener(ev, () => tooltip.classList.remove("visible"));
+    }
+
+    // Tabla accesible (todo valor de una gráfica también se puede leer aquí, sin hover)
+    function tabla(columnas, filas) {
+      return el("details", { class: "tabla" }, el("summary", { texto: "Ver tabla" }),
+        el("table", {},
+          el("thead", {}, el("tr", {}, ...columnas.map((c) => el("th", { scope: "col", texto: c })))),
+          el("tbody", {}, ...filas.map((f) => el("tr", {}, ...f.map((v) => el("td", { texto: v })))))));
+    }
+
+    // ---------- Formas ----------
+    // Indicador: etiqueta · valor · nota
+    function indicador(etiqueta, valor, nota) {
+      return el("div", { class: "indicador" },
+        el("p", { class: "etiqueta", texto: etiqueta }), el("p", { class: "valor", texto: valor }),
+        nota ? el("p", { class: "nota", texto: nota }) : null);
+    }
+
+    // Barras horizontales, de mayor a menor, un solo color (comparar partes entre sí)
+    function barrasOrdenadas(caja, grupo, conteo, orden) {
+      caja.replaceChildren();
+      const filas = Object.entries(conteo || {}).filter(([, n]) => n > 0);
+      // Con orden natural (p. ej. normal → express) se respeta; si no, de mayor a menor.
+      // Lo que no está en el orden (como "sin dato") va al final.
+      const lugar = (c) => (orden && orden.includes(c) ? orden.indexOf(c) : 99);
+      filas.sort((a, b) => (orden ? lugar(a[0]) - lugar(b[0]) : 0) || (a[0] === "sin_dato") - (b[0] === "sin_dato") || b[1] - a[1]);
+      const total = filas.reduce((s, [, n]) => s + n, 0);
+      if (!total) { caja.append(el("p", { class: "vacio", texto: "Sin pedidos en el periodo." })); return; }
+      const maximo = Math.max(...filas.map(([, n]) => n));
+      const lista = el("div", { class: "barras" });
+      for (const [clave, n] of filas) {
+        // El ancho reserva espacio para la cifra al final de la barra (nunca se corta).
+        const fila = el("div", { class: "fila" },
+          el("span", { class: "nombre", texto: nombre(grupo, clave) }),
+          el("span", { class: "pista" },
+            el("span", { class: "barra", estilo: { width: "calc((100% - 70px) * " + (n / maximo) + ")" } }),
+            el("span", { class: "cifra" }, entero(n) + " ", el("small", { texto: pct(n, total) }))));
+        conTooltip(fila, entero(n) + " (" + pct(n, total) + ")", nombre(grupo, clave));
+        lista.append(fila);
+      }
+      caja.append(lista, tabla(["", "Pedidos", "%"], filas.map(([c, n]) => [nombre(grupo, c), entero(n), pct(n, total)])));
+    }
+
+    // Barra segmentada alta: un total partido en ≤ 6 partes, de un vistazo
+    const ORDEN_ESTADOS = ["registrado", "en_camino", "entregado", "cancelado"];
+    function segmentada(caja, conteo) {
+      caja.replaceChildren();
+      const partes = ORDEN_ESTADOS.map((e, i) => [e, conteo[e] || 0, "var(--serie-" + (i + 1) + ")"]);
+      const total = partes.reduce((s, [, n]) => s + n, 0);
+      if (!total) { caja.append(el("p", { class: "vacio", texto: "Sin pedidos en el periodo." })); return; }
+      const barra = el("div", { class: "segmentada", role: "img",
+        "aria-label": "Estado de los pedidos: " + partes.map(([e, n]) => nombre("estado", e) + " " + n).join(", ") });
+      for (const [estado, n, color] of partes) {
+        if (!n) continue;                          // una parte en cero no dibuja nada
+        const bloque = el("div", { estilo: { flex: n + " 1 0", background: color,
+          color: estado === "cancelado" ? "#0b0b0b" : "#fff" } });   // texto oscuro sobre amarillo
+        const texto = pct(n, total);
+        bloque.dataset.texto = texto;
+        conTooltip(bloque, entero(n) + " (" + texto + ")", nombre("estado", estado));
+        barra.append(bloque);
+      }
+      const leyenda = el("ul", { class: "leyenda" }, ...partes.filter(([, n]) => n).map(([e, n, color]) =>
+        el("li", {}, el("i", { estilo: { background: color } }), nombre("estado", e) + " ", el("b", { texto: entero(n) }))));
+      caja.append(barra, leyenda,
+        tabla(["Estado", "Pedidos", "%"], partes.map(([e, n]) => [nombre("estado", e), entero(n), pct(n, total)])));
+      // El % va dentro de su bloque SOLO si cabe con aire (si no, queda en tooltip, leyenda y tabla).
+      requestAnimationFrame(() => {
+        for (const b of barra.children) {
+          const medida = el("span", { texto: b.dataset.texto, estilo: { visibility: "hidden", position: "absolute", fontSize: ".78rem", fontWeight: 600 } });
+          document.body.append(medida);
+          if (medida.offsetWidth + 16 <= b.clientWidth) b.textContent = b.dataset.texto;
+          medida.remove();
+        }
+      });
+    }
+
+    // Columnas: pedidos por día (una serie: sin leyenda, el título dice qué es)
+    function columnas(caja, dias) {
+      caja.replaceChildren();
+      const ancho = Math.max(caja.clientWidth, 280), alto = 220;
+      const m = { arriba: 18, abajo: 24, izq: 34, der: 6 };
+      const maximo = Math.max(1, ...dias.map((d) => d.pedidos));
+      const paso = maximo <= 5 ? 1 : Math.pow(10, Math.floor(Math.log10(maximo))) * ([1, 2, 5].find((f) => maximo / (f * Math.pow(10, Math.floor(Math.log10(maximo)))) <= 5) || 10);
+      const tope = Math.ceil(maximo / paso) * paso;
+      const y = (v) => m.arriba + (alto - m.arriba - m.abajo) * (1 - v / tope);
+      const banda = (ancho - m.izq - m.der) / dias.length;
+      const grosor = Math.max(2, Math.min(24, banda - 2));     // ≤ 24 px, y siempre 2 px de aire entre columnas
+      const s = svg("svg", { viewBox: `0 0 ${ancho} ${alto}`, role: "img", "aria-label": "Pedidos por día" });
+      for (let v = 0; v <= tope; v += paso) {                 // rejilla tenue + marcas del eje
+        s.append(svg("line", { x1: m.izq, x2: ancho - m.der, y1: y(v), y2: y(v), stroke: v ? "var(--rejilla)" : "var(--eje)", "stroke-width": 1 }));
+        s.append(svg("text", { x: m.izq - 6, y: y(v) + 4, "text-anchor": "end", class: "tick" }, entero(v)));
+      }
+      const cadaCuanto = Math.ceil(dias.length / Math.floor((ancho - m.izq) / 48));   // fechas sin encimarse
+      const imax = dias.reduce((im, d, i) => d.pedidos > dias[im].pedidos ? i : im, 0);
+      dias.forEach((d, i) => {
+        const cx = m.izq + banda * i + banda / 2, h = y(0) - y(d.pedidos);
+        const [, mes, dia] = d.dia.split("-");
+        const fecha = new Date(d.dia + "T12:00").toLocaleDateString("es-MX", { weekday: "short", day: "numeric", month: "short" });
+        // Zona de hover = toda la banda (más grande que la columna)
+        const zona = svg("rect", { x: m.izq + banda * i, y: m.arriba, width: banda, height: y(0) - m.arriba, class: "zona" });
+        conTooltip(zona, entero(d.pedidos) + " pedidos", fecha + " · " + entero(d.entregados) + " entregados");
+        s.append(zona);
+        if (d.pedidos > 0) {
+          // Esquinas de arriba redondeadas (4 px), cuadrada en la base
+          const r = Math.min(4, grosor / 2, h), x0 = cx - grosor / 2, y0 = y(d.pedidos);
+          s.append(svg("path", { class: "barra", d: `M${x0},${y(0)} V${y0 + r} Q${x0},${y0} ${x0 + r},${y0} H${x0 + grosor - r} Q${x0 + grosor},${y0} ${x0 + grosor},${y0 + r} V${y(0)} Z` }));
+        } else {
+          s.append(svg("rect", { class: "barra", x: 0, y: 0, width: 0, height: 0 }));   // (mantiene el par zona+barra)
+        }
+        if ((i === imax || i === dias.length - 1) && d.pedidos > 0 && banda >= 14) {    // etiquetas solo en el máximo y hoy
+          s.append(svg("text", { x: cx, y: y(d.pedidos) - 5, "text-anchor": "middle", class: "valor-cima" }, entero(d.pedidos)));
+        }
+        if (i % cadaCuanto === 0 || i === dias.length - 1 && dias.length <= 7) {
+          s.append(svg("text", { x: cx, y: alto - 6, "text-anchor": "middle", class: "tick" }, dias.length === 1 ? "hoy" : `${+dia}/${+mes}`));
+        }
+      });
+      caja.append(s);
+      document.getElementById("tabla-dia").replaceChildren(
+        tabla(["Día", "Pedidos", "Entregados"], dias.map((d) => [d.dia, entero(d.pedidos), entero(d.entregados)])));
+    }
+
+    // Medidores: vehículos ocupados / total, por tipo
+    function medidores(caja, flota) {
+      caja.replaceChildren();
+      if (!flota) { caja.append(el("p", { class: "aviso", texto: "Flota no respondió: sin datos de vehículos." })); return; }
+      const lista = el("div", { class: "medidores" });
+      for (const tipo of ["bicicleta", "moto", "camioneta", "dron"]) {
+        const t = flota.por_tipo[tipo];
+        if (!t) continue;
+        const ocupados = t.apartado + t.en_ruta, parte = t.total ? ocupados / t.total : 0;
+        const medidor = el("div", { class: "medidor" },
+          el("div", { class: "cabeza" }, el("span", { texto: nombre("tipo", tipo) }), el("span", { texto: ocupados + " de " + t.total + " ocupados" })),
+          el("div", { class: "pista", role: "meter", "aria-valuemin": 0, "aria-valuemax": t.total, "aria-valuenow": ocupados,
+                      "aria-label": nombre("tipo", tipo) + " ocupados" },
+            el("div", { class: "lleno" + (parte >= .8 ? " alto" : ""), estilo: { width: (parte * 100) + "%" } })),
+          el("div", { class: "detalle", texto: t.en_ruta + " en ruta · " + t.apartado + " cargando · " + t.disponible + " libres" +
+                      (t.mantenimiento ? " · " + t.mantenimiento + " en mantenimiento" : "") + " · " + entero(t.pedidos) + " pedido(s) a bordo" }));
+        lista.append(medidor);
+      }
+      caja.append(lista);
+      document.getElementById("sub-flota").textContent = flota.pedidos_por_vehiculo
+        ? "Vehículos ocupados de cada tipo · en promedio " + flota.pedidos_por_vehiculo + " pedidos por vehículo en uso"
+        : "Vehículos ocupados (cargando o en ruta) de cada tipo";
+    }
+
+    // ---------- Cargar y pintar ----------
+    let dias = Number(guardado.leer("diasMetricas")) || 14;
+    if (![1, 7, 14, 30, 90].includes(dias)) dias = 14;
+    const contenido = document.getElementById("contenido");
+
+    async function cargar() {
+      for (const b of document.querySelectorAll(".periodo button")) b.setAttribute("aria-pressed", String(Number(b.dataset.dias) === dias));
+      contenido.classList.add("cargando");                     // se queda lo anterior, atenuado (sin saltos)
+      let r, d = null;
+      try { r = await fetch("/metricas?dias=" + dias); d = await r.json(); } catch (e) { /* sin red o sin JSON */ }
+      contenido.classList.remove("cargando");
+      const error = document.getElementById("error");
+      if (!r || !r.ok || !d || d.error) {
+        error.hidden = false;
+        error.textContent = (d && d.error) || "No se pudieron cargar las métricas (¿está corriendo pedidos?).";
+        return;
+      }
+      error.hidden = true;
+      pintar(d);
+      document.getElementById("actualizado").textContent = "Actualizado " + new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" });
+    }
+
+    let ultimo = null;   // la última respuesta: para redibujar al cambiar el tamaño de la ventana
+    function pintar(d) {
+      ultimo = d;
+      const r = d.resumen;
+      document.getElementById("heroe").textContent = entero(r.total);
+      document.getElementById("heroe-detalle").textContent = (dias === 1 ? "hoy" : "en los últimos " + dias + " días") +
+        " · " + entero(r.entregados) + " entregados (" + pct(r.entregados, r.total) + ")";
+      document.getElementById("indicadores").replaceChildren(
+        indicador("Ingresos estimados", pesos(r.ingresos_mxn), "suma de tarifas, sin cancelados"),
+        indicador("Ticket promedio", pesos(r.ticket_promedio_mxn), "tarifa promedio por pedido"),
+        indicador("Tiempo de entrega", r.minutos_entrega_promedio == null ? "—" : duracion(r.minutos_entrega_promedio), "de registrado a entregado"),
+        indicador("Distancia promedio", r.km_promedio == null ? "—" : r.km_promedio + " km", "del almacén al destino"),
+        indicador("Plan B", pct(r.plan_b, r.total), entero(r.plan_b) + " pedido(s) sin respuesta del modelo"),
+        indicador("Consolidación", d.flota && d.flota.pedidos_por_vehiculo ? String(d.flota.pedidos_por_vehiculo) : "—", "pedidos por vehículo en uso (ahora)"));
+
+      document.getElementById("sub-dias").textContent = "Pedidos creados cada día desde el " + d.desde + " (hora de México)";
+      columnas(document.getElementById("por-dia"), d.por_dia);
+      segmentada(document.getElementById("estado"), d.estado || {});
+      medidores(document.getElementById("flota"), d.flota);
+      barrasOrdenadas(document.getElementById("medio"), "medio", d.medio);
+      barrasOrdenadas(document.getElementById("ruta"), "ruta", d.ruta);
+      barrasOrdenadas(document.getElementById("clima"), "clima", d.clima, ["despejado", "lluvia", "viento_fuerte"]);
+      barrasOrdenadas(document.getElementById("prioridad"), "prioridad", d.prioridad, ["normal", "mismo_dia", "express"]);
+
+      const elegido = d.motor_elegido || {};
+      document.getElementById("sub-ruta").textContent = "Lo que de verdad se usó. En el formulario se eligió ORS " +
+        entero(elegido.ors) + " veces y Dijkstra " + entero(elegido.dijkstra);
+      const fuentes = Object.entries(d.clima_fuente || {}).sort((a, b) => b[1] - a[1])
+        .map(([f, n]) => nombre("clima_fuente", f) + " " + entero(n)).join(" · ");
+      document.getElementById("sub-clima").textContent = "Categoría con la que decidió el modelo" + (fuentes ? " · de dónde salió: " + fuentes : "");
+    }
+
+    function duracion(minutos) {
+      if (minutos < 1) return "< 1 min";
+      if (minutos < 90) return Math.round(minutos) + " min";
+      const h = minutos / 60;
+      return h < 48 ? h.toFixed(1) + " h" : (h / 24).toFixed(1) + " días";
+    }
+
+    document.querySelector(".periodo").addEventListener("click", (ev) => {
+      const b = ev.target.closest("button");
+      if (!b) return;
+      dias = Number(b.dataset.dias);
+      guardado.poner("diasMetricas", String(dias));
+      cargar();
+    });
+    document.getElementById("btn-actualizar").addEventListener("click", cargar);
+    // Se actualiza sola cada minuto (solo con la pestaña a la vista) y al cambiar el tamaño se redibuja.
+    setInterval(() => { if (!document.hidden) cargar(); }, 60000);
+    let espera;
+    addEventListener("resize", () => { clearTimeout(espera); espera = setTimeout(() => ultimo && pintar(ultimo), 150); });
+    cargar();
+  </script>
+</body>
+</html>
