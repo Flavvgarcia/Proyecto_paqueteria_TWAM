@@ -137,6 +137,21 @@ Datos del mapa: © colaboradores de OpenStreetMap, licencia [ODbL](https://www.o
 - **Modo operador** ("Soy operador"): con la clave de operador aparecen los botones para cambiar el estado.
 - **Pedidos recientes** y **flota**: qué lleva cada vehículo y cuánto espacio le queda.
 
+### Dashboard de métricas
+
+**http://localhost:8080/metricas.html**, o el botón "Métricas" del encabezado. Con un filtro de periodo (hoy, 7, 14, 30 o 90 días) muestra:
+
+- **Pedidos del periodo** y cuántos se entregaron.
+- **Indicadores:** ingresos estimados, ticket promedio, tiempo promedio de registrado a entregado,
+  distancia promedio, % de plan B y cuántos pedidos lleva en promedio cada vehículo en uso (consolidación).
+- **Pedidos por día** (columnas) y el **estado** de los pedidos (barra segmentada).
+- **Flota ahora:** vehículos ocupados de cada tipo, en ruta, cargando y libres.
+- **Medio asignado**, **con qué se calculó la ruta** (lo que de verdad se usó: ORS, Dijkstra, estimado…),
+  **clima** (y de dónde salió) y **prioridad**.
+
+Cada gráfica tiene "Ver tabla" con los mismos números. La página se actualiza sola cada minuto.
+Los datos salen de `GET /metricas?dias=14`: consultas agregadas a la base de pedidos más el resumen de flota.
+
 ### Vista del repartidor
 
 **http://localhost:8080/repartidor.html**, o el botón "Soy repartidor →" del encabezado. Está pensada para el celular:
@@ -293,7 +308,8 @@ total = (banderazo + km × precio_km + extras) × prioridad  +  seguro
 | camioneta | $90 | $12 |
 
 - **Extras:** frágil +$25, refrigerado +$60 y +$2 por kg arriba de 5 kg.
-- **Prioridad:** normal ×1.0, express ×1.3, mismo día ×1.6.
+- **Prioridad:** normal ×1.0, mismo día ×1.3, express ×1.8. Express es el más rápido (va solo, sin
+  esperar a que se sumen otros pedidos al vehículo) y por eso el más caro.
 - **Seguro:** 0.5 % del valor declarado. No se multiplica por la prioridad.
 - **Mínimo:** $50.
 
@@ -362,12 +378,14 @@ curl.exe -s http://localhost:8080/repartidor/BICI-01 -H "Authorization: Bearer T
 |---|---|---|
 | `GET /` | gateway | Página principal |
 | `GET /repartidor.html` | gateway | Vista del repartidor |
+| `GET /metricas.html` | gateway | Dashboard de métricas |
 | `POST /pedidos` | pedidos | Pedido creado (201), plan B (503) o datos inválidos (400). Acepta `Idempotency-Key` |
 | `GET /pedidos` | pedidos | Últimos 50 pedidos |
 | `GET /pedidos/<folio>` | pedidos | Seguimiento: estado, historial, distancia, plan, vehículo y parada (404 si no existe) |
 | `PATCH /pedidos/<folio>` | pedidos | Cambia el estado (`{"estado": "en_camino"}`). **Operador** |
 | `GET /operador` | pedidos | Comprueba la clave de operador |
 | `GET /repartidor/<vehículo>?motor=dijkstra` | pedidos | Paradas del vehículo en orden y el tramo actual. **Operador** |
+| `GET /metricas?dias=14` | pedidos | Números del dashboard: por día, estado, medio, motor, clima, ingresos, flota |
 | `GET /flota` | flota → `/vehiculos` | Inventario: cada vehículo con sus paradas y ocupación (solo lectura) |
 | `GET /clima?hora=15` | clima | Clima a esa hora en el almacén (o en `&lat=..&lng=..`) |
 | `POST /plan` | rutas | Plan directo: `{"medio":"moto","destino":{...},"motor":"dijkstra"}` |
@@ -467,6 +485,7 @@ gateway/
   nginx.conf                rutas, CORS, límites, ID de petición, DNS dinámico
   html/index.html           página principal: crear pedido, seguimiento, operador, flota
   html/repartidor.html      vista del repartidor
+  html/metricas.html        dashboard de métricas
 pedidos/
   app.py                    API de pedidos (orquesta a los demás)
   validacion.py             reglas de cada campo
@@ -529,7 +548,6 @@ los primeros microservicios está en:
 
 ## Mejoras futuras
 
-- Dashboard de métricas: pedidos por estado, ocupación de la flota, uso de ORS contra Dijkstra.
 - Asistente conversacional entrenado con el corpus del proyecto.
 - Usuarios por repartidor (en lugar de la clave compartida) y HTTPS.
 - Dataset con días festivos y coordenadas en lugar de zona; reentrenar los modelos.
