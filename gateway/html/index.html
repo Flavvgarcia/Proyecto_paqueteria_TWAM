@@ -339,6 +339,51 @@
     }
     .toast.visible { opacity: 1; transform: translateY(0); }
     .toast.mal { border-left-color: #f87171; }
+    /* Asistente (chat con el corpus): botón flotante + panel */
+    .chat-abrir {
+      position: fixed; right: 20px; bottom: 20px; z-index: 9;
+      background: var(--acento); color: #fff; border: 0; border-radius: 999px;
+      padding: 12px 18px; font: inherit; font-weight: 600; cursor: pointer;
+      box-shadow: 0 8px 24px rgba(31, 111, 235, .35);
+    }
+    .chat-abrir[hidden] { display: none; }
+    .chat-abrir:focus-visible { outline: 3px solid var(--acento-suave); outline-offset: 2px; }
+    .chat {
+      position: fixed; right: 20px; bottom: 20px; z-index: 9;
+      width: min(380px, calc(100% - 40px)); height: min(560px, calc(100% - 40px));
+      background: var(--tarjeta); border: 1px solid var(--borde); border-radius: 14px;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, .2); display: flex; flex-direction: column; overflow: hidden;
+    }
+    .chat[hidden] { display: none; }
+    .chat-cabeza { background: #14213d; color: #fff; padding: 12px 14px; display: flex; align-items: center; gap: 10px; }
+    .chat-cabeza h2 { margin: 0; font-size: .98rem; }
+    .chat-cabeza p { margin: 0; font-size: .74rem; opacity: .75; }
+    .chat-cabeza button { margin-left: auto; background: transparent; border: 1px solid rgba(255,255,255,.35); color: #fff;
+                          border-radius: 6px; padding: 3px 9px; font: inherit; cursor: pointer; }
+    .chat-mensajes { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; background: var(--fondo); }
+    .burbuja { max-width: 88%; padding: 9px 12px; border-radius: 12px; font-size: .88rem; line-height: 1.45;
+               white-space: pre-line; overflow-wrap: anywhere; }
+    .burbuja.yo { align-self: flex-end; background: var(--acento); color: #fff; border-bottom-right-radius: 4px; }
+    .burbuja.bot { align-self: flex-start; background: var(--tarjeta); border: 1px solid var(--borde); border-bottom-left-radius: 4px; }
+    .burbuja.bot.error { background: var(--error-suave); border-color: transparent; color: var(--error); }
+    .burbuja .meta { display: block; margin-top: 6px; font-size: .7rem; color: var(--suave); white-space: normal; }
+    .burbuja.escribiendo { color: var(--suave); font-style: italic; }
+    .chat-sugerencias { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px 0; }
+    .chat-sugerencias:empty { display: none; }
+    .chat-sugerencias button { background: var(--acento-suave); color: var(--acento); border: 0; border-radius: 999px;
+                               padding: 5px 10px; font: inherit; font-size: .78rem; cursor: pointer; }
+    .chat-form { display: flex; gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--borde); margin-top: 8px; }
+    .chat-form input { flex: 1; min-width: 0; font: inherit; padding: 9px 11px; border: 1px solid var(--borde); border-radius: 8px; }
+    .chat-form input:focus { outline: 2px solid var(--acento-suave); border-color: var(--acento); }
+    .chat-form button { background: var(--acento); color: #fff; border: 0; border-radius: 8px; padding: 0 14px; font: inherit; font-weight: 600; cursor: pointer; }
+    .chat-form button:disabled { opacity: .6; cursor: wait; }
+    .chat-contexto { font-size: .72rem; color: var(--suave); padding: 6px 14px 0; }
+    .chat-contexto:empty { display: none; }
+    @media (max-width: 520px) {
+      .chat { right: 0; bottom: 0; width: 100%; height: 85%; border-radius: 14px 14px 0 0; }
+      .chat-abrir { right: 16px; bottom: 16px; }
+    }
+
     @media (prefers-reduced-motion: reduce) {
       .boton-claro .giro, .pastilla.revisando::before { animation: none; }
       .toast { transition: none; }
@@ -364,6 +409,7 @@
       <span class="pastilla" id="salud-rutas">rutas</span>
       <span class="pastilla" id="salud-clima">clima</span>
       <span class="pastilla" id="salud-flota">flota</span>
+      <span class="pastilla" id="salud-asistente">asistente</span>
       <button class="boton-claro" id="btn-salud" type="button"><span class="giro" aria-hidden="true"></span><span class="texto">Revisar</span></button>
       <a class="boton-claro" href="metricas.html">Métricas</a>
       <a class="boton-claro" href="repartidor.html">Soy repartidor →</a>
@@ -495,6 +541,25 @@
   </main>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <!-- Asistente: chat entrenado con el corpus (servicio "asistente", POST /asistente) -->
+  <button class="chat-abrir" id="chat-abrir" type="button" aria-expanded="false" aria-controls="chat">💬 Asistente</button>
+  <section class="chat" id="chat" hidden aria-label="Asistente">
+    <div class="chat-cabeza">
+      <div>
+        <h2>Asistente</h2>
+        <p>Entrenado con el corpus · contesta con datos reales</p>
+      </div>
+      <button type="button" id="chat-cerrar" aria-label="Cerrar el asistente">✕</button>
+    </div>
+    <div class="chat-mensajes" id="chat-mensajes" aria-live="polite"></div>
+    <div class="chat-contexto" id="chat-contexto"></div>
+    <div class="chat-sugerencias" id="chat-sugerencias"></div>
+    <form class="chat-form" id="chat-form">
+      <input id="chat-texto" maxlength="300" autocomplete="off" placeholder="Escribe tu pregunta…" aria-label="Tu pregunta">
+      <button type="submit">Enviar</button>
+    </form>
+  </section>
 
   <script>
     // Todas las rutas son relativas: van al gateway que sirvió esta página.
@@ -741,6 +806,7 @@
         return;
       }
       let html = "";
+      if (c.folio) chatRecordarFolio(c.folio);   // el asistente ya sabe de qué pedido le hablas
       if (c.folio) {
         const insignias = ['<span class="insignia">' + esc(c.modelo) + "</span>"];
         if (c.corregido_por_reglas) {
@@ -916,6 +982,7 @@
       if (!folio) return;
       const { status, cuerpo: c } = await llamar("/pedidos/" + encodeURIComponent(folio));
       if (status === 200 && c) {
+        chatRecordarFolio(c.folio);
         mostrarSeguimiento(c);
       } else if (status === 404) {
         caja.innerHTML = '<div class="alerta aviso">No existe el folio <b>' + esc(folio) + "</b>.</div>";
@@ -1018,7 +1085,7 @@
       boton.classList.add("cargando");
       boton.querySelector(".texto").textContent = "Revisando…";
 
-      const servicios = ["pedidos", "recomendar", "rutas", "clima", "flota"];
+      const servicios = ["pedidos", "recomendar", "rutas", "clima", "flota", "asistente"];
       servicios.forEach((s) => {
         const pastilla = document.getElementById("salud-" + s);
         pastilla.className = "pastilla revisando";
@@ -1059,6 +1126,114 @@
     revisarSalud(false);  // al cargar, sin aviso
     cargarRecientes();
     cargarFlota();
+
+    // ---------- Asistente (chat) ----------
+    // Cada mensaje va a POST /asistente. El servicio clasifica la intención con el modelo entrenado
+    // con el corpus y contesta con datos reales (pedidos, clima). La página solo guarda el último
+    // folio de la plática, para que "¿y cuándo llega?" sepa de qué pedido hablas.
+    const chat = document.getElementById("chat");
+    const chatAbrir = document.getElementById("chat-abrir");
+    const chatMensajes = document.getElementById("chat-mensajes");
+    const chatSugerencias = document.getElementById("chat-sugerencias");
+    const chatTexto = document.getElementById("chat-texto");
+    const NOMBRE_INTENCION = {
+      saludo: "saludo", despedida: "despedida", rastrear: "rastrear pedido", cuando_llega: "cuándo llega",
+      por_que_medio: "por qué ese medio", costo: "costo", medios_y_limites: "vehículos y límites", clima: "clima",
+      cancelar: "cancelar", crear_pedido: "crear pedido", cobertura: "cobertura", queja_o_humano: "queja / operador",
+      fuera_de_dominio: "fuera del tema", no_entendi: "no entendí",
+    };
+    let chatFolio = null;
+
+    function chatRecordarFolio(folio) {
+      chatFolio = folio || null;
+      document.getElementById("chat-contexto").textContent = chatFolio ? "Hablando del pedido " + chatFolio : "";
+    }
+
+    // Burbuja de texto. Siempre con textContent: lo que escribe la persona (o responde el servidor) nunca se vuelve HTML.
+    function chatBurbuja(texto, quien, meta) {
+      const burbuja = document.createElement("div");
+      burbuja.className = "burbuja " + quien;
+      burbuja.textContent = texto;
+      if (meta) {
+        const pie = document.createElement("span");
+        pie.className = "meta";
+        pie.textContent = meta;
+        burbuja.append(pie);
+      }
+      chatMensajes.append(burbuja);
+      chatMensajes.scrollTop = chatMensajes.scrollHeight;
+      return burbuja;
+    }
+
+    function chatPonerSugerencias(lista) {
+      chatSugerencias.replaceChildren(...(lista || []).map((texto) => {
+        const boton = document.createElement("button");
+        boton.type = "button";
+        boton.textContent = texto;
+        return boton;
+      }));
+    }
+
+    async function chatPreguntar(mensaje) {
+      mensaje = mensaje.trim();
+      if (!mensaje) return;
+      chatBurbuja(mensaje, "yo");
+      chatPonerSugerencias([]);
+      const boton = document.querySelector("#chat-form button");
+      boton.disabled = true;
+      const espera = chatBurbuja("Escribiendo…", "bot escribiendo");
+      const { status, cuerpo } = await llamar("/asistente", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mensaje, folio: chatFolio }),
+      });
+      espera.remove();
+      boton.disabled = false;
+      if (status === 200 && cuerpo) {
+        // Debajo de cada respuesta: qué entendió el modelo y con cuánta confianza (para ver cómo "piensa").
+        const meta = "Intención: " + (NOMBRE_INTENCION[cuerpo.intencion] || cuerpo.intencion) + " · " +
+          Math.round(cuerpo.confianza * 100) + " %" + (cuerpo.por_regla_de_dominio ? " · regla del dominio" : "");
+        chatBurbuja(cuerpo.respuesta, "bot", meta);
+        chatPonerSugerencias(cuerpo.sugerencias);
+        if (cuerpo.folio && cuerpo.folio !== chatFolio) chatRecordarFolio(cuerpo.folio);
+      } else {
+        const avisos = { 0: "No hay conexión con el gateway.", 400: (cuerpo && cuerpo.error) || "Mensaje no válido.",
+                         429: "Vas muy rápido: espera unos segundos.", 502: "El asistente no responde (¿está corriendo?)." };
+        chatBurbuja(avisos[status] || (cuerpo && cuerpo.error) || "El asistente no responde (HTTP " + status + ").", "bot error");
+      }
+      chatTexto.focus();
+    }
+
+    function chatMostrar(abierto) {
+      chat.hidden = !abierto;
+      chatAbrir.hidden = abierto;
+      chatAbrir.setAttribute("aria-expanded", String(abierto));
+      if (abierto) {
+        if (!chatMensajes.children.length) {
+          chatBurbuja("¡Hola! Pregúntame por tus pedidos: dónde van, cuándo llegan, cuánto costaron o por qué van en " +
+                      "ese vehículo. También sé de tarifas, límites de cada vehículo, clima y cobertura.", "bot");
+          chatPonerSugerencias(["¿Dónde está mi pedido?", "¿Cuánto cuesta mandar 3 kg a 5 km?", "¿Va a llover a las 5?",
+                                "¿El dron puede llevar 3 kg?"]);
+        }
+        chatTexto.focus();
+      } else {
+        chatAbrir.focus();
+      }
+    }
+
+    chatAbrir.addEventListener("click", () => chatMostrar(true));
+    document.getElementById("chat-cerrar").addEventListener("click", () => chatMostrar(false));
+    chat.addEventListener("keydown", (ev) => { if (ev.key === "Escape") chatMostrar(false); });
+    chatSugerencias.addEventListener("click", (ev) => {
+      const boton = ev.target.closest("button");
+      if (boton) chatPreguntar(boton.textContent);
+    });
+    document.getElementById("chat-form").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const texto = chatTexto.value;
+      chatTexto.value = "";
+      chatPreguntar(texto);
+    });
   </script>
 </body>
 </html>
