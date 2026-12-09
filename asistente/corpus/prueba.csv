@@ -1,0 +1,41 @@
+texto,intencion
+holaaa buenas tardes,saludo
+qué onda asistente,saludo
+oye me ayudas,saludo
+graciaas,despedida
+"ok, eso era todo",despedida
+muy amable gracias,despedida
+me dices por dónde va el A1B2C3D4,rastrear
+ya salio mi envio o todavia no,rastrear
+necesito el estado del 0F1E2D3C,rastrear
+en qué vehículo va el BB12CC34,rastrear
+para qué hora llega el 5328A0F1,cuando_llega
+cuántos minutos le faltan a mi paquete,cuando_llega
+cuánto se tardan normalmente,cuando_llega
+por qué escogieron la moto para mi envío,por_que_medio
+no entiendo por qué no fue en dron,por_que_medio
+cómo elige el sistema el transporte,por_que_medio
+cuánto me va a costar mandar una caja,costo
+cuanto pague por el 7C8D9E0F,costo
+el express es más caro?,costo
+cuál es el peso máximo para la moto,medios_y_limites
+el dron aguanta 5 kilos,medios_y_limites
+tienen camionetas para cosas grandes,medios_y_limites
+está nublado o va a llover a las 4,clima
+se puede usar el dron con este clima,clima
+cómo está el tiempo ahorita,clima
+ya no lo quiero mandar,cancelar
+cancélame el pedido 2D3E4F5A,cancelar
+me equivoqué de destino,cancelar
+quiero mandar un paquete a mi mamá,crear_pedido
+cómo hago para enviar algo,crear_pedido
+necesito mandar unos documentos urgentes,crear_pedido
+entregan en charo,cobertura
+hasta qué zonas llegan,cobertura
+mandan a otras ciudades,cobertura
+el paquete llegó todo aplastado,queja_o_humano
+necesito hablar con alguien real,queja_o_humano
+quiero reportar al repartidor,queja_o_humano
+cuéntame algo divertido,fuera_de_dominio
+qué día es el mundial,fuera_de_dominio
+cómo cocino arroz,fuera_de_dominio

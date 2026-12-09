@@ -1,0 +1,414 @@
+texto,intencion
+hola,saludo
+hola buenas,saludo
+buenos dias,saludo
+buenas tardes,saludo
+buenas noches,saludo
+que tal,saludo
+hola que tal,saludo
+hey,saludo
+holi,saludo
+hola asistente,saludo
+buen dia,saludo
+que onda,saludo
+"hola, necesito ayuda",saludo
+hola me pueden ayudar,saludo
+saludos,saludo
+hola quien eres,saludo
+qué puedes hacer,saludo
+para qué sirves,saludo
+en qué me puedes ayudar,saludo
+que sabes hacer,saludo
+ola,saludo
+buenas,saludo
+hola hola,saludo
+"buenas, una pregunta",saludo
+"hola, tengo una duda",saludo
+"qué tal, me ayudas?",saludo
+"hola buen día, una consulta",saludo
+hola bot,saludo
+oye,saludo
+disculpa,saludo
+"hola, cómo funcionas",saludo
+"hola, para qué te uso",saludo
+gracias,despedida
+muchas gracias,despedida
+mil gracias,despedida
+gracias por la ayuda,despedida
+adios,despedida
+"adiós, gracias",despedida
+hasta luego,despedida
+nos vemos,despedida
+bye,despedida
+eso es todo,despedida
+es todo gracias,despedida
+ya no necesito nada,despedida
+perfecto gracias,despedida
+ok gracias,despedida
+"listo, gracias",despedida
+"excelente, muchas gracias",despedida
+chido gracias,despedida
+"va, gracias",despedida
+sale gracias,despedida
+te agradezco,despedida
+"ya quedó, gracias",despedida
+gracias bye,despedida
+"gracias, eso era",despedida
+muy amable,despedida
+gracias por todo,despedida
+"ya entendí, gracias",despedida
+hasta pronto,despedida
+"bueno gracias, bye",despedida
+genial gracias,despedida
+ah ok gracias,despedida
+gracias crack,despedida
+"ya está, adiós",despedida
+dónde está mi pedido 5328A0F1,rastrear
+donde esta mi paquete,rastrear
+quiero rastrear mi envío,rastrear
+rastrear pedido 9F3C21B7,rastrear
+cuál es el estado de mi pedido,rastrear
+estado del pedido 1A2B3C4D,rastrear
+mi pedido 7E8F9A0B ya salió?,rastrear
+ya salió mi paquete?,rastrear
+cómo va mi envío,rastrear
+seguimiento de mi pedido,rastrear
+quiero saber dónde viene mi paquete,rastrear
+en qué va mi pedido 4C5D6E7F,rastrear
+ya entregaron el 2B3C4D5E?,rastrear
+ya lo entregaron?,rastrear
+"mi folio es 8A9B0C1D, dónde está",rastrear
+mi folio es 6D7E8F9A,rastrear
+checa el folio 3E4F5A6B,rastrear
+qué pasó con mi pedido,rastrear
+no me ha llegado mi paquete 5F6A7B8C,rastrear
+rastreo 0C1D2E3F,rastrear
+en que vehiculo va mi pedido,rastrear
+quien lleva mi paquete,rastrear
+en qué parada va mi pedido,rastrear
+mi pedido sigue registrado?,rastrear
+dame el estatus del 9A8B7C6D,rastrear
+ya va en camino mi pedido?,rastrear
+ya lo recogieron?,rastrear
+mi paquete ya fue entregado?,rastrear
+dónde anda mi envío 1F2E3D4C,rastrear
+cómo va el pedido que hice hoy,rastrear
+quiero ver el seguimiento del 6A7B8C9D,rastrear
+ya despacharon mi pedido,rastrear
+info de mi pedido 3C4D5E6F,rastrear
+consulta de pedido,rastrear
+cuándo llega mi pedido,cuando_llega
+cuando llega el 5328A0F1,cuando_llega
+a qué hora llega mi paquete,cuando_llega
+cuánto falta para que llegue,cuando_llega
+cuánto tarda en llegar,cuando_llega
+en cuanto tiempo llega,cuando_llega
+cuánto se tarda una entrega,cuando_llega
+cuanto tarda un envio en moto,cuando_llega
+cuánto tiempo tarda la bici,cuando_llega
+llega hoy mi pedido 4C5D6E7F?,cuando_llega
+cuántos minutos faltan,cuando_llega
+cuánto le falta al repartidor,cuando_llega
+tiempo estimado de entrega,cuando_llega
+cuál es el tiempo de entrega del 1A2B3C4D,cuando_llega
+ya casi llega?,cuando_llega
+para cuando lo tengo,cuando_llega
+cuanto tiempo se tardan en entregar,cuando_llega
+hora estimada de llegada,cuando_llega
+en cuánto llega el 7E8F9A0B,cuando_llega
+falta mucho?,cuando_llega
+llega antes de la noche?,cuando_llega
+qué tan rápido entregan,cuando_llega
+llega hoy?,cuando_llega
+cuánto tiempo le falta al 2B3C4D5E,cuando_llega
+cuánto tarda en llegar en bici,cuando_llega
+a qué hora me lo entregan,cuando_llega
+qué día llega,cuando_llega
+en cuántos minutos llega el repartidor,cuando_llega
+llegará pronto?,cuando_llega
+cuánto se tarda la moto en llegar a la periferia,cuando_llega
+cuánto tardan los envíos express,cuando_llega
+por qué mi pedido va en bicicleta,por_que_medio
+por qué lo mandaron en moto,por_que_medio
+por que no lo mandaron en dron,por_que_medio
+por qué me tocó camioneta,por_que_medio
+por qué eligieron ese vehículo para el 5328A0F1,por_que_medio
+cómo deciden en qué se manda,por_que_medio
+cómo se elige el medio de transporte,por_que_medio
+por qué no puede ir en dron,por_que_medio
+por que el 4C5D6E7F va en camioneta,por_que_medio
+quién decide el vehículo,por_que_medio
+cómo funciona la recomendación,por_que_medio
+qué modelo eligió el medio,por_que_medio
+por qué cambiaron el medio,por_que_medio
+por qué dice que se descartó el dron,por_que_medio
+qué significa la confianza del modelo,por_que_medio
+por qué no lo llevan en bici,por_que_medio
+cómo decide la inteligencia artificial,por_que_medio
+por qué me asignaron moto y no bici,por_que_medio
+el modelo se puede equivocar?,por_que_medio
+qué reglas usan para elegir vehículo,por_que_medio
+por qué el sistema cambió a camioneta,por_que_medio
+explícame por qué salió dron,por_que_medio
+por qué el modelo escogió bicicleta,por_que_medio
+por qué no usaron camioneta,por_que_medio
+qué tomaron en cuenta para elegir el vehículo,por_que_medio
+por qué dice confianza 80%,por_que_medio
+por qué no me mandaron en moto si está cerca,por_que_medio
+qué es lo que decide si va en dron o en moto,por_que_medio
+por qué el modelo prefirió el dron,por_que_medio
+el árbol de decisión cómo eligió,por_que_medio
+cuánto cuesta un envío,costo
+cuánto cuesta enviar un paquete,costo
+cuánto me cobraron,costo
+cuánto pagué por el pedido 5328A0F1,costo
+precio de envío,costo
+cuánto sale mandar 3 kg,costo
+cuanto cobran por km,costo
+cómo calculan la tarifa,costo
+cuánto cuesta el express,costo
+por qué me cobraron tanto,costo
+desglose de la tarifa del 4C5D6E7F,costo
+cuánto cuesta el seguro,costo
+cuánto cuesta enviar algo frágil,costo
+cobran extra por refrigerado,costo
+cuál es la tarifa mínima,costo
+cuánto cuesta mandar en dron,costo
+cuanto vale el envio mismo dia,costo
+tarifas,costo
+precio por kilometro en moto,costo
+cuánto es el banderazo,costo
+cotiza un envío de 5 km,costo
+cuánto cuesta mandar a la periferia,costo
+cuánto me cobran por un envío,costo
+cuánto cuesta más o menos,costo
+es caro mandar en dron?,costo
+cuál prioridad es la más barata,costo
+cuánto cuesta cada prioridad,costo
+cuánto cobran por el seguro,costo
+de cuánto es el cobro mínimo,costo
+por qué el total es tan alto,costo
+cuánto aumenta si es mismo día,costo
+cuánto me sale mandar algo de 10 kilos,costo
+cuánto cuesta en bicicleta,costo
+qué precio tiene el envío normal,costo
+qué vehículos tienen,medios_y_limites
+con qué medios reparten,medios_y_limites
+cuánto peso aguanta la bicicleta,medios_y_limites
+cuántos kilos lleva la moto,medios_y_limites
+el dron puede llevar 3 kilos?,medios_y_limites
+cuánto carga el dron,medios_y_limites
+cuál es el límite de peso,medios_y_limites
+qué tan grande puede ser el paquete,medios_y_limites
+cuántos litros caben en la moto,medios_y_limites
+puedo mandar algo refrigerado en moto,medios_y_limites
+el dron vuela de noche?,medios_y_limites
+el dron vuela con lluvia,medios_y_limites
+la bici llega a zona rural?,medios_y_limites
+hasta cuántos km llega la bicicleta,medios_y_limites
+cuántos pedidos lleva una moto,medios_y_limites
+qué tan lejos vuela el dron,medios_y_limites
+cuántas bicis tienen,medios_y_limites
+cuántos vehículos hay en la flota,medios_y_limites
+cuál es la capacidad de la camioneta,medios_y_limites
+puedo mandar 50 kg,medios_y_limites
+mandan cosas pesadas,medios_y_limites
+qué paquetes no pueden ir en dron,medios_y_limites
+cuál es el máximo que lleva la bici,medios_y_limites
+qué vehículo usan para cosas pesadas,medios_y_limites
+la moto lleva cosas refrigeradas?,medios_y_limites
+cuánto volumen cabe en la bici,medios_y_limites
+cuántos pedidos lleva la camioneta,medios_y_limites
+cuántos drones tienen,medios_y_limites
+el dron entrega en el centro?,medios_y_limites
+qué tamaño máximo aceptan,medios_y_limites
+qué tan pesado puede ser mi paquete,medios_y_limites
+va a llover?,clima
+qué clima hace,clima
+cómo está el clima,clima
+hace buen clima para el dron?,clima
+va a llover a las 5,clima
+cómo estará el clima a las 3 de la tarde,clima
+hay viento fuerte?,clima
+está lloviendo?,clima
+cómo afecta la lluvia a mi envío,clima
+pronóstico del tiempo,clima
+el clima de hoy,clima
+hace mucho viento para volar?,clima
+va a hacer buen tiempo mañana a las 10,clima
+lloverá en la tarde?,clima
+el clima afecta la entrega?,clima
+qué tiempo hace en morelia,clima
+habrá tormenta?,clima
+clima a las 18 horas,clima
+se puede volar el dron ahorita,clima
+de dónde sacan el clima,clima
+está despejado?,clima
+llueve ahorita?,clima
+hace aire?,clima
+cómo viene el clima en la tarde,clima
+pronóstico para las 8,clima
+qué tal está el clima para mandar algo,clima
+va a estar despejado a las 12,clima
+el clima de las 7 de la noche,clima
+si llueve qué pasa con mi envío,clima
+quiero cancelar mi pedido,cancelar
+cancela el 5328A0F1,cancelar
+cómo cancelo un envío,cancelar
+ya no quiero el envío,cancelar
+puedo cancelar mi paquete,cancelar
+cancelar pedido 4C5D6E7F,cancelar
+"me equivoqué de dirección, quiero cancelar",cancelar
+se puede cancelar si ya va en camino,cancelar
+anula mi pedido,cancelar
+quiero que no lo manden,cancelar
+cómo se cancela,cancelar
+"ya no lo necesito, cancélalo",cancelar
+cancelación de envío,cancelar
+devuélveme mi pedido,cancelar
+quiero cambiar la dirección de entrega,cancelar
+puedo cambiar el destino del 1A2B3C4D,cancelar
+puedo modificar mi pedido,cancelar
+detén el envío,cancelar
+quiero cancelar el 9F3C21B7,cancelar
+me arrepentí del pedido,cancelar
+quiero cancelar,cancelar
+cómo anulo mi envío,cancelar
+me puedes cancelar el envío,cancelar
+ya no quiero que lo entreguen,cancelar
+cancela por favor,cancelar
+quiero que se cancele el 6D7E8F9A,cancelar
+cambiar la dirección de mi pedido,cancelar
+ya no lo manden,cancelar
+quiero hacer un envío,crear_pedido
+cómo mando un paquete,crear_pedido
+quiero enviar algo,crear_pedido
+cómo creo un pedido,crear_pedido
+quiero mandar una caja,crear_pedido
+necesito enviar un paquete a tarímbaro,crear_pedido
+cómo registro un envío,crear_pedido
+qué datos necesito para enviar,crear_pedido
+quiero pedir un envío,crear_pedido
+hacer un pedido nuevo,crear_pedido
+cómo hago un envío express,crear_pedido
+quiero mandar algo frágil,crear_pedido
+dónde lleno los datos del paquete,crear_pedido
+cómo pongo el destino,crear_pedido
+necesito mandar un documento,crear_pedido
+quiero programar un envío para las 5,crear_pedido
+cómo uso el formulario,crear_pedido
+qué necesito para mandar algo,crear_pedido
+registrar un nuevo pedido,crear_pedido
+quiero mandar un pastel refrigerado,crear_pedido
+quiero mandar algo a la periferia,crear_pedido
+quiero un envío para hoy,crear_pedido
+cómo hago un pedido,crear_pedido
+quiero enviar un regalo,crear_pedido
+necesito un envío urgente,crear_pedido
+dónde capturo el peso del paquete,crear_pedido
+quiero hacer un pedido para mañana,crear_pedido
+voy a mandar unas cajas,crear_pedido
+llegan a tarímbaro?,cobertura
+hacen envíos fuera de morelia,cobertura
+a qué zonas entregan,cobertura
+entregan en zona rural?,cobertura
+hasta dónde llegan,cobertura
+cubren todo morelia?,cobertura
+llegan al centro?,cobertura
+hacen envíos a otros estados,cobertura
+mandan a guadalajara,cobertura
+de dónde salen los envíos,cobertura
+dónde está el almacén,cobertura
+cuál es la zona de cobertura,cobertura
+qué es periferia,cobertura
+llegan a las colonias de las afueras,cobertura
+entregan en el aeropuerto?,cobertura
+entregan en el tec,cobertura
+qué zonas tienen,cobertura
+hacen envíos nacionales,cobertura
+llegan a quiroga,cobertura
+de dónde sale el repartidor,cobertura
+llegan hasta charo?,cobertura
+entregan en la periferia de morelia,cobertura
+reparten en tarímbaro,cobertura
+hacen entregas en rancho,cobertura
+cuál es su área de servicio,cobertura
+solo entregan en morelia?,cobertura
+mandan a cdmx,cobertura
+llegan a pátzcuaro,cobertura
+quiero hablar con una persona,queja_o_humano
+pásame con un humano,queja_o_humano
+quiero hablar con un operador,queja_o_humano
+mi paquete llegó roto,queja_o_humano
+mi pedido llegó dañado,queja_o_humano
+quiero poner una queja,queja_o_humano
+el repartidor fue grosero,queja_o_humano
+me entregaron otro paquete,queja_o_humano
+no me llegó y dice entregado,queja_o_humano
+quiero un reembolso,queja_o_humano
+quiero levantar un reporte,queja_o_humano
+tengo un problema con mi envío,queja_o_humano
+me perdieron el paquete,queja_o_humano
+necesito soporte,queja_o_humano
+atención a clientes,queja_o_humano
+número de contacto,queja_o_humano
+cómo me comunico con ustedes,queja_o_humano
+esto no sirve quiero un humano,queja_o_humano
+reclamación,queja_o_humano
+el paquete llegó abierto,queja_o_humano
+quiero hablar con alguien,queja_o_humano
+el repartidor no llegó,queja_o_humano
+llegó mojado mi paquete,queja_o_humano
+"me cobraron de más, quiero aclaración",queja_o_humano
+quiero una devolución de mi dinero,queja_o_humano
+nadie me contesta,queja_o_humano
+quiero quejarme del servicio,queja_o_humano
+hay un error con mi pedido,queja_o_humano
+mi paquete está incompleto,queja_o_humano
+quiero denunciar un problema,queja_o_humano
+dame una receta de pastel,fuera_de_dominio
+quién ganó el partido,fuera_de_dominio
+cuéntame un chiste,fuera_de_dominio
+cuál es la capital de francia,fuera_de_dominio
+hazme la tarea de cálculo,fuera_de_dominio
+qué es la fotosíntesis,fuera_de_dominio
+recomiéndame una película,fuera_de_dominio
+cuánto es 2 más 2,fuera_de_dominio
+escribe un poema,fuera_de_dominio
+cuál es el mejor celular,fuera_de_dominio
+qué hora es en japón,fuera_de_dominio
+quién es el presidente,fuera_de_dominio
+traduce hello al español,fuera_de_dominio
+me siento triste,fuera_de_dominio
+cómo se hace una página web,fuera_de_dominio
+qué opinas de la política,fuera_de_dominio
+cuál es tu color favorito,fuera_de_dominio
+juguemos algo,fuera_de_dominio
+ayúdame con mi novia,fuera_de_dominio
+dónde venden tacos,fuera_de_dominio
+cómo instalo python,fuera_de_dominio
+qué es el amor,fuera_de_dominio
+qué día es hoy,fuera_de_dominio
+cuál es la raíz cuadrada de 9,fuera_de_dominio
+quién descubrió américa,fuera_de_dominio
+cómo está el dólar,fuera_de_dominio
+recomiéndame música,fuera_de_dominio
+qué series ves,fuera_de_dominio
+cómo bajo de peso,fuera_de_dominio
+dame un consejo de amor,fuera_de_dominio
+qué significa la vida,fuera_de_dominio
+cómo se hace el pozole,fuera_de_dominio
+quién es el mejor futbolista,fuera_de_dominio
+explícame la segunda guerra mundial,fuera_de_dominio
+qué carrera estudio,fuera_de_dominio
+cómo se programa en java,fuera_de_dominio
+cuál es el planeta más grande,fuera_de_dominio
+canta una canción,fuera_de_dominio
+cuántos años tienes,fuera_de_dominio
+tienes novia,fuera_de_dominio
+qué piensas de los gatos,fuera_de_dominio
+hazme un resumen de un libro,fuera_de_dominio
+el américa juega hoy,fuera_de_dominio
+dónde queda londres,fuera_de_dominio
+cómo hago una pizza,fuera_de_dominio
+qué es python,fuera_de_dominio
