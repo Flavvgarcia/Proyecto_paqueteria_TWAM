@@ -1,0 +1,2 @@
+# El modelo se genera con "python entrenar.py" (el Dockerfile lo hace solo al construir).
+modelo/

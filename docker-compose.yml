@@ -17,6 +17,14 @@ services:
       ALMACEN_LAT: ${ALMACEN_LAT:-}
       ALMACEN_LNG: ${ALMACEN_LNG:-}
 
+  asistente:
+    build: ./asistente
+    # Chat con el corpus. Solo CONSULTA: pregunta a pedidos y a clima por HTTP (no toca bases).
+    # El modelo se entrena al construir la imagen (ver asistente/Dockerfile).
+    environment:
+      PEDIDOS_URL: http://pedidos:8001
+      CLIMA_URL: http://clima:8004
+
   db-pedidos:
     image: postgres:16-alpine
     environment:
@@ -104,6 +112,7 @@ services:
       - rutas
       - clima
       - flota
+      - asistente
 
 volumes:
   datos-pedidos:
