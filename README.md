@@ -7,20 +7,22 @@ Backend de una plataforma de paquetería en Morelia. Recibe un paquete y hace lo
 - Recomienda el medio de transporte con un modelo de aprendizaje automático (árbol, random forest o red neuronal) y aplica las reglas del negocio.
 - **Acomoda el pedido en un vehículo de la flota**, junto con otros que van a la misma zona.
 - Calcula la ruta, la tarifa y el orden de entrega, y guarda el pedido con su folio para darle seguimiento.
+- Tiene un **asistente** (chat) entrenado con un corpus de preguntas, que contesta con datos reales del pedido.
 
 Las rutas se calculan con **OpenRouteService** o con **nuestro propio Dijkstra**, que corre sobre el
 mapa de calles de Morelia (OpenStreetMap). La página tiene un interruptor para elegir cuál usar.
 
-Corre como **ocho contenedores** con Docker Compose:
+Corre como **nueve contenedores** con Docker Compose:
 
 ```
-                                    ┌──► recomendar :8002  (modelos + reglas)
-                                    ├──► rutas :8003       (ORS + Dijkstra propio + 2-opt)
-navegador ──► gateway :8080 ──► pedidos :8001
-               (nginx)              ├──► clima :8004       (Open-Meteo)
-                                    ├──► flota :8005 ──► rutas  (orden de paradas)
-                                    │      └──► db-flota        (PostgreSQL 16)
-                                    └──► db-pedidos             (PostgreSQL 16)
+                                      ┌──► recomendar :8002  (modelos + reglas)
+                                      ├──► rutas :8003       (ORS + Dijkstra propio + 2-opt)
+navegador ──► gateway :8080 ─┬──► pedidos :8001
+               (nginx)       │        ├──► clima :8004       (Open-Meteo)
+                             │        ├──► flota :8005 ──► rutas  (orden de paradas)
+                             │        │      └──► db-flota        (PostgreSQL 16)
+                             │        └──► db-pedidos             (PostgreSQL 16)
+                             └──► asistente :8006 ──► pedidos, clima  (chat con el corpus)
 ```
 
 El cliente solo conoce el **puerto 8080**. Los demás servicios viven en la red interna de
@@ -36,6 +38,7 @@ Compose y no se publican hacia afuera.
 - [Flota: varios pedidos por vehículo](#flota-varios-pedidos-por-vehículo)
 - [Rutas: ORS, Dijkstra propio y 2-opt](#rutas-ors-dijkstra-propio-y-2-opt)
 - [Clima, tarifa e idempotencia](#clima)
+- [Asistente (chat con el corpus)](#asistente-chat-con-el-corpus)
 - [Rutas del gateway](#rutas-del-gateway)
 - [Fallos parciales](#fallos-parciales)
 - [Patrones de diseño](#patrones-de-diseño)
@@ -51,6 +54,7 @@ Compose y no se publican hacia afuera.
 | `rutas` | Distancia por calle, plan de entrega, tramos con Dijkstra y orden de varias paradas | Flask + gunicorn + ORS + Dijkstra propio |
 | `clima` | Clima pronosticado a la hora de salida (despejado / lluvia / viento fuerte) | Flask + gunicorn + Open-Meteo |
 | `flota` | Inventario de vehículos: qué pedidos lleva cada uno, en qué orden y dónde va | Flask + gunicorn + psycopg |
+| `asistente` | Chat: entiende la pregunta con un clasificador entrenado con el corpus y contesta con datos de `pedidos` y `clima` | Flask + gunicorn + scikit-learn 1.9.0 |
 | `db-pedidos` | Base de datos **solo** de `pedidos` | PostgreSQL 16 |
 | `db-flota` | Base de datos **solo** de `flota` | PostgreSQL 16 |
 
@@ -136,6 +140,8 @@ Datos del mapa: © colaboradores de OpenStreetMap, licencia [ODbL](https://www.o
 - **Seguimiento por folio:** estado, historial, distancia, en qué parada va y el mapa.
 - **Modo operador** ("Soy operador"): con la clave de operador aparecen los botones para cambiar el estado.
 - **Pedidos recientes** y **flota**: qué lleva cada vehículo y cuánto espacio le queda.
+- **Asistente** (botón "💬 Asistente", abajo a la derecha): el chat. Si acabas de crear o buscar un pedido,
+  ya sabe de qué folio le hablas.
 
 ### Dashboard de métricas
 
@@ -339,6 +345,80 @@ Se guarda con su desglose: si cambian los precios, los pedidos viejos conservan 
   Para otro origen, agrégalo al `map $http_origin` de `gateway/nginx.conf`.
 - `/flota` desde afuera es **solo lectura**: apartar y liberar vehículos solo lo hace `pedidos` por la red interna.
 
+## Asistente (chat con el corpus)
+
+Servicio `asistente` (puerto 8006, `POST /asistente`). Contesta en **tres pasos**:
+
+```
+"¿y cuándo llega?"  +  folio de la plática (5328A0F1)
+      │
+1. ENTENDER   clasificador (entrenado con el corpus) ──► intención "cuando_llega", confianza 98 %
+2. BUSCAR     GET pedidos/pedidos/5328A0F1           ──► estado, vehículo, parada, minutos del plan
+3. RESPONDER  plantilla de "cuando_llega" + esos datos ──► "Tu pedido 5328A0F1 todavía no sale del almacén..."
+```
+
+**El modelo solo decide QUÉ se pregunta; la respuesta sale de datos reales.** Así nunca inventa un estado,
+un precio o un vehículo: sin folio lo pide, con un folio que no existe lo dice, y si pedidos o clima no
+responden también lo dice. Es solo de consulta: no cancela, no crea ni cambia pedidos.
+
+### El corpus (`asistente/corpus/`)
+
+| Archivo | Qué es |
+|---|---|
+| `intenciones.csv` | 413 frases de ejemplo escritas a mano, cada una con su intención (28–46 por intención): con y sin folio, con y sin acentos, con errores de dedo |
+| `prueba.csv` | 40 frases **nuevas**, escritas de otra forma, que el modelo nunca ve al entrenar: miden qué tanto entiende de verdad |
+
+13 intenciones: `saludo`, `despedida`, `rastrear`, `cuando_llega`, `por_que_medio`, `costo`, `medios_y_limites`,
+`clima`, `cancelar`, `crear_pedido`, `cobertura`, `queja_o_humano` y `fuera_de_dominio` (recetas, futbol, tareas...).
+
+### El clasificador (`asistente/clasificador.py`)
+
+```
+texto ──► normalizar ──► TF-IDF de palabras (1 y 2 palabras)        ─┐
+                     └─► TF-IDF de letras (pedazos de 2 a 5 letras) ─┴─► regresión logística ─► intención + probabilidad
+   + regla del dominio: ni una palabra de paquetería Y el modelo dudando (< 50 %) ─► fuera_de_dominio
+```
+
+- **Normalizar** (`texto.py`): minúsculas, sin acentos ni signos, y el folio se vuelve la palabra `folio`
+  y los números la palabra `num`. Así aprende "aquí hay un folio", no folios concretos.
+- **TF-IDF** convierte cada frase en números: pesa más una palabra que sale en pocas intenciones ("llover")
+  que una que sale en todas ("pedido"). Los pedazos de letras aguantan errores de dedo ("rastrar" ≈ "rastrear").
+- **Regresión logística** da una probabilidad por intención: esa es la **confianza**. Debajo de 30 %
+  el asistente dice "no estoy seguro de haberte entendido" y sugiere opciones, en vez de adivinar.
+- **Regla del dominio:** "fuera del tema" es todo lo que no es paquetería, y eso no se aprende con 46 ejemplos.
+  La regla lo resuelve al revés: revisa si hay alguna palabra del vocabulario del negocio (276 raíces que salen del corpus).
+
+### Entrenamiento (`asistente/entrenar.py`)
+
+Se corre **solo al construir la imagen** (`RUN python entrenar.py` en el Dockerfile): el modelo siempre
+corresponde al corpus del repo y no se sube el `.joblib`. Las métricas salen en la salida del build:
+
+| Medida | Resultado |
+|---|---|
+| Frases nuevas (`prueba.csv`) | **97.5 %** (39 de 40) |
+| Validación cruzada, 5 pliegues (modelo + regla) | 77.7 % |
+| Comparación, mismos rasgos: solo el modelo / Naive Bayes / SVM lineal | 77.2 % / 77.5 % / 78.0 % |
+
+La validación cruzada sale más baja porque cada pliegue le quita al corpus un 20 % de frases que son
+justamente las más raras. Se eligió la regresión logística porque, a diferencia del SVM, da probabilidades (la confianza).
+
+Para mejorar el asistente se agregan frases a `intenciones.csv` y se reconstruye:
+
+```powershell
+docker compose build asistente      # muestra la exactitud, la matriz de confusión y en qué se equivocó
+docker compose up -d asistente
+```
+
+### Ejemplos
+
+```powershell
+curl.exe -s -X POST http://localhost:8080/asistente -H "Content-Type: application/json" -d '{"mensaje":"cuánto cuesta mandar 3 kg a 5 km"}'
+curl.exe -s -X POST http://localhost:8080/asistente -H "Content-Type: application/json" -d '{"mensaje":"y cuándo llega?","folio":"TU_FOLIO"}'
+```
+
+La respuesta trae `intencion`, `confianza`, las 3 `alternativas` más probables, `respuesta` (el texto),
+`datos` (lo que consultó), `sugerencias` y el `folio` con el que contestó.
+
 ## Cómo probarlo
 
 > En Windows (PowerShell) usa `curl.exe` y comillas simples en el JSON, **sin** `\"`.
@@ -393,7 +473,8 @@ curl.exe -s http://localhost:8080/repartidor/BICI-01 -H "Authorization: Bearer T
 | `POST /tramo` | rutas | Un tramo solo con nuestro Dijkstra |
 | `GET /comparar?dlat=..&dlng=..&medio=..` | rutas | El mismo tramo con Dijkstra y con ORS |
 | `POST /sugerir` | recomendar | Sugerencia directa del modelo (para depurar) |
-| `GET /salud/<servicio>` | cada servicio | `pedidos`, `recomendar`, `rutas`, `clima`, `flota` |
+| `POST /asistente` | asistente | Chat: `{"mensaje": "...", "folio": "opcional"}` (30 por minuto por IP) |
+| `GET /salud/<servicio>` | cada servicio | `pedidos`, `recomendar`, `rutas`, `clima`, `flota`, `asistente` |
 
 ### Cuerpo de `POST /pedidos`
 
@@ -430,6 +511,7 @@ Ningún servicio caído tumba a `pedidos`:
 | `clima` | Se asume lluvia y queda marcado como "supuesto" (así el dron no vuela con un clima que nadie revisó) |
 | `flota` | El pedido se crea sin vehículo; se le busca uno al despacharlo |
 | `db-pedidos` | 503 claro; no se inventa un folio que no se guardó, y se le devuelve el lugar a flota |
+| `asistente` | Solo se apaga el chat; el resto de la página sigue igual. Si a él se le cae pedidos o clima, lo dice en la respuesta |
 
 Apágalos con `docker compose stop <servicio>` y vuelve a encenderlos con `docker compose start <servicio>`.
 
@@ -471,14 +553,15 @@ se entrenaron con **scikit-learn 1.9.0**, y `recomendar/requirements.txt` fija e
 | Idempotencia | `Idempotency-Key` + `UNIQUE` en la base |
 | Correlation ID | `X-Request-ID` en todos los logs (`id_peticion.py`) |
 | Strategy | `rutas`: `EntregaPorCalle` y `EntregaDron` planean con la misma interfaz |
-| Adapter | `rutas.ClienteORS`: traduce la respuesta de ORS (metros, segundos, polyline) a km, minutos y trazo |
+| Adapter | `rutas.ClienteORS`: traduce la respuesta de ORS (metros, segundos, polyline) a km, minutos y trazo. `asistente.resumen_pedido`: del JSON completo de pedidos a lo que el chat necesita |
+| Strategy (asistente) | Una función de respuesta por intención (`RESPUESTAS`): la intención elige la estrategia |
 | Fábrica simple | `rutas.MEDIOS`: del nombre del medio a la estrategia que lo planea |
 | Caché | `rutas` (ORS, 10 min) y `clima` (pronóstico, 1 h) |
 
 ## Estructura
 
 ```
-docker-compose.yml          los ocho servicios
+docker-compose.yml          los nueve servicios
 .env.example                plantilla de variables (el .env real no se sube)
 paquete.json                paquete de ejemplo para pruebas
 gateway/
@@ -503,6 +586,14 @@ clima/
   app.py                    Open-Meteo → despejado / lluvia / viento_fuerte
 flota/
   app.py                    vehículos, paradas, inserción más barata, despacho
+asistente/
+  corpus/intenciones.csv    el corpus: frases de ejemplo con su intención
+  corpus/prueba.csv         frases nuevas para medirlo
+  texto.py                  normalizar, sacar folio, hora y medidas del mensaje
+  clasificador.py           TF-IDF + regresión logística + regla del dominio
+  entrenar.py               entrena, compara modelos e imprime métricas (corre en el build)
+  conocimiento.py           datos fijos del negocio (límites, capacidad, zonas)
+  app.py                    POST /asistente: entender, buscar, responder
 actividades/                informes individuales
 ```
 
@@ -545,9 +636,11 @@ los primeros microservicios está en:
 - El mapa de calles es una foto del día en que se descargó; las calles nuevas no aparecen hasta volver a descargarlo.
 - `zona_destino` y `trafico` se capturan a mano.
 - El modelo se entrenó con datos sintéticos; sus decisiones son tan buenas como ese dataset.
+- El asistente reconoce intenciones, no conversa libremente: una pregunta muy distinta a las del corpus
+  puede caer en la intención equivocada. Sus datos fijos (`conocimiento.py`, `tarifa.py`) son copias:
+  si cambian los límites o los precios, hay que actualizarlos también ahí.
 
 ## Mejoras futuras
 
-- Asistente conversacional entrenado con el corpus del proyecto.
 - Usuarios por repartidor (en lugar de la clave compartida) y HTTPS.
 - Dataset con días festivos y coordenadas en lugar de zona; reentrenar los modelos.
