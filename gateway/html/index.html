@@ -78,7 +78,7 @@
       gap: 20px;
       align-items: start;
     }
-    .columna { display: grid; gap: 20px; }
+    .columna { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
     .tarjeta {
       background: var(--tarjeta);
       border: 1px solid var(--borde);
@@ -89,7 +89,8 @@
     .vacio { color: var(--suave); margin: 0; }
 
     /* Formulario */
-    fieldset { border: 0; padding: 0; margin: 0 0 16px; }
+    /* min-width: 0 -> por defecto un fieldset no se encoge de su contenido y en el celular ensanchaba la página */
+    fieldset { border: 0; padding: 0; margin: 0 0 16px; min-width: 0; }
     legend {
       font-size: .75rem;
       font-weight: 700;
@@ -282,6 +283,8 @@
     #flota td.paradas { line-height: 1.7; }
 
     /* Pedidos recientes */
+    /* En el celular las tablas se deslizan dentro de su tarjeta, sin ensanchar toda la página */
+    #recientes, #flota { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; font-size: .85rem; }
     th { text-align: left; color: var(--suave); font-weight: 600; padding: 6px 4px; border-bottom: 1px solid var(--borde); }
     td { padding: 7px 4px; border-bottom: 1px solid #eef1f5; }
@@ -342,7 +345,7 @@
     }
 
     @media (max-width: 820px) {
-      main { grid-template-columns: 1fr; }
+      main { grid-template-columns: minmax(0, 1fr); }   /* minmax(0, ...): que el contenido no ensanche la página en el celular */
       .rejilla { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .doble { grid-column: 1 / -1; }
       .salud { margin-left: 0; }
