@@ -16,6 +16,7 @@ GET  /repartidor/<vehiculo> -> (admin, o el repartidor de ese vehículo) paradas
 GET  /mis-pedidos -> (con sesión) los pedidos que creó esa cuenta
 GET  /peticiones/<X-Request-ID> -> (admin) el pedido que creó esa petición, con su traza
 GET  /sistema    -> (admin) salud de los 7 servicios y cuánto tarda cada uno
+POST /pedidos/<folio>/asignar -> (admin) buscarle vehículo ya a un pedido de la cola de espera
 Usuarios y sesiones (auth.py): POST /auth/login, POST /auth/registro, GET /auth/yo, POST /auth/logout,
                                GET/POST /usuarios, PATCH /usuarios/<id> (solo admin)
 GET  /metricas?dias=14 -> números del dashboard: pedidos por día, estado, medio, motor, clima, ingresos, flota
@@ -51,6 +52,14 @@ RUTAS_URL = os.environ.get("RUTAS_URL", "http://localhost:8003")
 CLIMA_URL = os.environ.get("CLIMA_URL", "http://localhost:8004")
 FLOTA_URL = os.environ.get("FLOTA_URL", "http://localhost:8005")
 ASISTENTE_URL = os.environ.get("ASISTENTE_URL", "http://localhost:8006")
+# Quién marca "en camino": el repartidor, cuando de verdad sale. Con ADMIN_DESPACHA=1 el admin
+# también puede (útil para demos en clase sin un repartidor con sesión abierta).
+ADMIN_DESPACHA = os.environ.get("ADMIN_DESPACHA", "").strip().lower() in ("1", "true", "si", "sí")
+# La cola de espera: pedidos registrados SIN vehículo, primero los más urgentes y luego los
+# más antiguos. No es una tabla aparte: son filas de pedidos que cumplen esa condición.
+EN_COLA = "estado = 'registrado' AND vehiculo IS NULL"
+ORDEN_COLA = """CASE paquete->>'prioridad' WHEN 'express' THEN 0 WHEN 'mismo_dia' THEN 1 ELSE 2 END,
+                creado_en"""
 # Si no se puede saber el clima, se asume lluvia: es lo prudente (así el dron no vuela
 # con un clima que nadie revisó). Queda marcado como "supuesto" en el pedido.
 CLIMA_SI_FALLA = "lluvia"
@@ -314,6 +323,75 @@ def apartar_vehiculo(folio, medios, paquete):
     return None, None, f"flota no disponible ({d.get('error') or codigo})", False, None
 
 
+def paso_de_traza(texto, servicio):
+    """Un paso más para la traza del pedido (lo que se ve en "Cómo se calculó")."""
+    return {"texto": texto, "servicio": servicio, "ms": None,
+            "hora": datetime.now(MEXICO).strftime("%H:%M:%S")}
+
+
+def asignar_desde_cola(folio, medio, paquete, motivo):
+    """Intenta conseguirle vehículo a UN pedido de la cola, con su MISMO medio (la tarifa se
+    calculó con ese medio; cambiarlo aquí la dejaría mal). Regresa (clave, nota) o (None, nota)."""
+    v, _, nota, es_nuevo, _ = apartar_vehiculo(folio, [medio], paquete)
+    if not v:
+        return None, nota
+    paso = paso_de_traza(f"flota asignó {v['clave']} al pedido que esperaba en la cola ({motivo})", "flota")
+    try:
+        with conectar() as conn:
+            fila = conn.execute(
+                "UPDATE pedidos SET vehiculo = %s, "
+                "paquete = jsonb_set(paquete, '{traza}', COALESCE(paquete->'traza', '[]'::jsonb) || %s) "
+                "WHERE folio = %s AND " + EN_COLA + " RETURNING folio",
+                (v["clave"], Jsonb([paso]), folio)).fetchone()
+    except psycopg.Error:
+        fila = None
+    if fila is None:
+        # Mientras tanto lo cancelaron o ya tenía vehículo (o la base falló): se devuelve el lugar.
+        if es_nuevo:
+            llamar_flota("DELETE", f"/asignaciones/{folio}")
+        return None, "el pedido ya no estaba en la cola"
+    id_peticion.log(f"folio={folio} sale de la cola: {v['clave']} ({motivo})")
+    return v["clave"], nota
+
+
+def repartir_cola(motivo, limite=25):
+    """Se llama cuando se libera espacio en algún vehículo (entrega o cancelación): recorre la
+    cola en orden y le busca vehículo a cada pedido. Si un medio ya no tiene lugar, los demás
+    pedidos de ese medio ni se intentan. Regresa [{"folio", "vehiculo"}] de los que salieron."""
+    try:
+        with conectar() as conn:
+            cola = conn.execute("SELECT folio, medio, paquete FROM pedidos WHERE " + EN_COLA +
+                                " ORDER BY " + ORDEN_COLA + " LIMIT %s", (limite,)).fetchall()
+    except psycopg.Error:
+        return []
+    asignados, sin_lugar = [], set()
+    for p in cola:
+        if p["medio"] in sin_lugar:
+            continue
+        clave, nota = asignar_desde_cola(p["folio"], p["medio"], p["paquete"] or {}, motivo)
+        if clave:
+            asignados.append({"folio": p["folio"], "vehiculo": clave})
+        elif "no hay vehículos" in nota:
+            sin_lugar.add(p["medio"])
+        elif "no disponible" in nota:
+            break   # flota no responde: no tiene caso seguir intentando
+    return asignados
+
+
+def lugar_en_cola(folio, medio):
+    """{"posicion": 2, "de": 5, "medio": "camioneta"} si el pedido espera vehículo; si no, None.
+    La posición cuenta solo los pedidos que esperan el MISMO medio (son los que compiten)."""
+    try:
+        with conectar() as conn:
+            fila = conn.execute(
+                "SELECT posicion, total FROM (SELECT folio, row_number() OVER (ORDER BY " + ORDEN_COLA +
+                ") AS posicion, count(*) OVER () AS total FROM pedidos WHERE " + EN_COLA +
+                " AND medio = %s) c WHERE folio = %s", (medio, folio)).fetchone()
+    except psycopg.Error:
+        return None
+    return None if fila is None else {"posicion": fila["posicion"], "de": fila["total"], "medio": medio}
+
+
 def consultar_clima(destino, hora):
     """Le pregunta al servicio clima por el pronóstico a la hora de salida.
     Regresa (clima, info, nota). Si falla, clima = None."""
@@ -443,6 +521,8 @@ def seguimiento(folio):
         return jsonify({"servicio": "pedidos", "error": f"no existe el folio {folio}"}), 404
     # Si todavía no se entrega, flota dice en qué parada va (cambia cuando se suman pedidos).
     # Si flota no responde, el seguimiento sale igual, sin ese dato.
+    if pedido["estado"] == "registrado" and not pedido["vehiculo"]:
+        pedido["en_espera"] = lugar_en_cola(folio, pedido["medio"])
     if pedido["vehiculo"] and pedido["estado"] in ("registrado", "en_camino"):
         codigo, d = llamar_flota("GET", f"/asignaciones/{folio}")
         if codigo == 200 and d.get("parada"):
@@ -678,6 +758,12 @@ def cambiar_estado(folio):
                                            or nuevo not in ("en_camino", "entregado")):
         return jsonify({"servicio": "pedidos",
                         "error": "un repartidor solo marca en camino o entregado los pedidos de su vehículo"}), 403
+    if (nuevo == "en_camino" and usuario["rol"] == "admin" and not usuario.get("por_clave")
+            and not ADMIN_DESPACHA):
+        # "En camino" significa que el vehículo SALIÓ: eso lo sabe el repartidor, no el admin.
+        # (La clave de operador sí puede: la usan las páginas del gateway para simular al repartidor.)
+        return jsonify({"servicio": "pedidos",
+                        "error": "solo el repartidor del vehículo marca «en camino» cuando sale a ruta"}), 403
     if usuario["rol"] == "cliente" and (fila["usuario_id"] != usuario["id"] or nuevo != "cancelado"
                                         or actual != "registrado"):
         return jsonify({"servicio": "pedidos",
@@ -692,15 +778,12 @@ def cambiar_estado(folio):
     #    Se guarda cómo deshacer cada paso por si después falla la base (saga).
     vehiculo, deshacer, folios = fila["vehiculo"], [], [folio]
     if nuevo == "en_camino":
-        # Despachar: si el pedido se creó sin vehículo, es el momento de conseguir uno.
+        # Sin vehículo no hay nada que despachar: el pedido espera en la cola hasta que se
+        # libere uno (repartir_cola) o el admin lo asigne a mano (POST /pedidos/<folio>/asignar).
         if not vehiculo:
-            v, _, nota, es_nuevo, _ = apartar_vehiculo(folio, [fila["medio"]], fila["paquete"])
-            if not v:
-                return jsonify({"servicio": "pedidos", "error": f"no se puede despachar: {nota}"}), \
-                    (409 if "no hay vehículos" in nota else 503)
-            vehiculo = v["clave"]
-            if es_nuevo:   # solo se deshace lo que ESTA petición hizo
-                deshacer.append(("DELETE", f"/asignaciones/{folio}", None))
+            return jsonify({"servicio": "pedidos",
+                            "error": "el pedido todavía no tiene vehículo: está en la cola de espera",
+                            "en_espera": lugar_en_cola(folio, fila["medio"])}), 409
         codigo, d = llamar_flota("PATCH", f"/asignaciones/{folio}", {"estado": "en_ruta"})
         if codigo != 200:
             for paso in reversed(deshacer):
@@ -753,7 +836,42 @@ def cambiar_estado(folio):
     respuesta = con_siguientes(pedido)
     if otros:
         respuesta["salieron_con"] = otros
+    if nuevo in ("entregado", "cancelado") and vehiculo:
+        # Se liberó espacio en un vehículo: los pedidos que esperaban pueden salir de la cola.
+        asignados = repartir_cola(f"se liberó espacio al {'entregar' if nuevo == 'entregado' else 'cancelar'} {folio}")
+        if asignados:
+            respuesta["asignados_de_la_cola"] = asignados
     return jsonify(respuesta)
+
+
+@app.post("/pedidos/<folio>/asignar")
+def asignar_a_mano(folio):
+    """El admin le busca vehículo YA a un pedido de la cola (por si se liberó uno por fuera
+    del flujo normal, o para reintentar después de que flota estuvo caída)."""
+    usuario, error = auth.requerir("admin")
+    if error:
+        return error
+    folio = folio.strip().upper()
+    try:
+        with conectar() as conn:
+            fila = conn.execute("SELECT estado, medio, vehiculo, paquete FROM pedidos WHERE folio = %s",
+                                (folio,)).fetchone()
+    except psycopg.Error:
+        return jsonify({"servicio": "pedidos", "error": "la base de datos no está disponible"}), 503
+    if fila is None:
+        return jsonify({"servicio": "pedidos", "error": f"no existe el folio {folio}"}), 404
+    if fila["estado"] != "registrado" or fila["vehiculo"]:
+        return jsonify({"servicio": "pedidos", "error": "el pedido no está esperando vehículo",
+                        "vehiculo": fila["vehiculo"], "estado": fila["estado"]}), 409
+    clave, nota = asignar_desde_cola(folio, fila["medio"], fila["paquete"] or {},
+                                     f"asignado a mano por {firma(usuario)}")
+    if not clave:
+        return jsonify({"servicio": "pedidos", "error": nota,
+                        "en_espera": lugar_en_cola(folio, fila["medio"])}), \
+            (409 if "no hay vehículos" in nota or "ya no estaba" in nota else 503)
+    with conectar() as conn:
+        pedido = conn.execute("SELECT " + COLUMNAS + " FROM pedidos WHERE folio = %s", (folio,)).fetchone()
+    return jsonify(con_siguientes(pedido))
 
 
 def tomar_pulso(nombre, url):
@@ -920,7 +1038,7 @@ def crear():
         pedido["motivo"] += f"; no había {pedido['medio']} disponible: se asignó {medio_asignado}"
         pedido["medio"] = medio_asignado
     elif not vehiculo:
-        nota += ": el pedido queda sin vehículo (se asigna al despachar)"
+        nota += ": el pedido queda en la cola de espera (se le asigna vehículo en cuanto se libere uno)"
     recorrido.append(nota)
 
     # 3) Plan de entrega con rutas. Si falla, el pedido se crea igual, sin plan.
