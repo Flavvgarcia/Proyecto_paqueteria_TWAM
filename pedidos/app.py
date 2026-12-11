@@ -14,6 +14,7 @@ Cada pedido aparta un vehículo en el servicio FLOTA (saga: si algo falla despu�
 GET  /operador -> comprueba que la credencial sea de admin (clave de operador o sesión de admin)
 GET  /repartidor/<vehiculo> -> (admin, o el repartidor de ese vehículo) paradas en orden + el tramo que sigue
 GET  /mis-pedidos -> (con sesión) los pedidos que creó esa cuenta
+GET  /peticiones/<X-Request-ID> -> (admin) el pedido que creó esa petición, con su traza
 Usuarios y sesiones (auth.py): POST /auth/login, POST /auth/registro, GET /auth/yo, POST /auth/logout,
                                GET/POST /usuarios, PATCH /usuarios/<id> (solo admin)
 GET  /metricas?dias=14 -> números del dashboard: pedidos por día, estado, medio, motor, clima, ingresos, flota
@@ -22,11 +23,13 @@ import hashlib
 import json
 import os
 import re
+import time
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import psycopg
 import requests
-from flask import Flask, jsonify, request
+from flask import Flask, g, jsonify, request
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -93,6 +96,7 @@ COLUMNAS = """folio, medio, motivo, modelo, plan_b, estado, plan, historial, tar
     paquete->'distancia_km' AS distancia_km, paquete->>'distancia_fuente' AS distancia_fuente,
     paquete->>'clima' AS clima, paquete->'clima_info' AS clima_info,
     COALESCE(paquete->>'motor', 'ors') AS motor,
+    paquete->'traza' AS traza, paquete->'decision' AS decision, paquete->'peticion' AS peticion,
     to_char(creado_en AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD HH24:MI:SS') AS creado_en"""
 
 
@@ -190,6 +194,39 @@ def responder_repetido(previo, huella, recorrido):
     id_peticion.log(f"folio={previo['folio']} repetido (misma Idempotency-Key)")
     return jsonify({**con_siguientes(previo), "servicio": "pedidos", "repetido": True,
                     "recorrido": recorrido}), 200
+
+
+# Hora del centro de México: UTC-6 fijo (México quitó el horario de verano en 2022).
+# Así no depende de que la imagen traiga la base de zonas horarias.
+MEXICO = timezone(timedelta(hours=-6))
+SERVICIOS = ("gateway", "pedidos", "recomendar", "rutas", "clima", "flota")
+
+
+class Recorrido(list):
+    """La lista de pasos de siempre (frases), pero cada paso recuerda a qué hora pasó.
+    Sigue siendo una lista de textos para la respuesta; .traza() da la versión detallada
+    que se guarda con el pedido y que el front muestra en "Cómo se calculó"."""
+
+    def __init__(self, pasos=()):
+        super().__init__()
+        self.inicio = time.perf_counter()
+        self.tiempos = []
+        for paso in pasos:
+            self.append(paso)
+
+    def append(self, texto):
+        super().append(texto)
+        self.tiempos.append((time.perf_counter(), datetime.now(MEXICO)))
+
+    def traza(self):
+        pasos = []
+        for texto, (marca, hora) in zip(self, self.tiempos):
+            primera = texto.split(" ", 1)[0].lower()
+            pasos.append({"texto": texto,
+                          "servicio": primera if primera in SERVICIOS else "pedidos",
+                          "ms": round((marca - self.inicio) * 1000),
+                          "hora": hora.strftime("%H:%M:%S")})
+        return pasos
 
 
 def con_siguientes(pedido):
@@ -326,7 +363,8 @@ def consultar_recomendar(paquete, modelo, recorrido):
         recorrido.append(f"recomendar {falla} → plan B")
         pedido = {"folio": nuevo_folio(), "medio": MEDIO_POR_DEFECTO, "modelo": modelo,
                   "motivo": "recomendar no estuvo disponible; se asignó el medio por defecto",
-                  "plan_b": True}
+                  "plan_b": True,
+                  "decision": {"modelo": modelo, "plan_b": True, "razon": f"recomendar {falla}"}}
         return pedido, 503, None
 
     if r.status_code != 200:
@@ -342,7 +380,13 @@ def consultar_recomendar(paquete, modelo, recorrido):
               "preferido_por_modelo": sugerencia.get("preferido_por_modelo"),
               "corregido_por_reglas": sugerencia.get("corregido_por_reglas"),
               # medios que cumplen las reglas, por si no hay vehículos del primero
-              "alternativas": sugerencia.get("alternativas") or [sugerencia["medio"]]}
+              "alternativas": sugerencia.get("alternativas") or [sugerencia["medio"]],
+              # Para la tarjeta "Medio" del front: qué tan seguro estaba el modelo de cada medio.
+              "decision": {"modelo": sugerencia.get("modelo", modelo),
+                           "ranking": sugerencia.get("ranking") or [],
+                           "preferido_por_modelo": sugerencia.get("preferido_por_modelo"),
+                           "corregido_por_reglas": bool(sugerencia.get("corregido_por_reglas")),
+                           "alternativas": sugerencia.get("alternativas") or [sugerencia["medio"]]}}
     return pedido, 201, None
 
 
@@ -706,13 +750,34 @@ def cambiar_estado(folio):
     return jsonify(respuesta)
 
 
+@app.get("/peticiones/<id_buscado>")
+def buscar_peticion(id_buscado):
+    """El pedido que creó la petición con ese X-Request-ID (solo admin): para rastrear un
+    pedido desde el ID que sale en los logs o en un mensaje de error."""
+    _, error = auth.requerir("admin")
+    if error:
+        return error
+    if not re.fullmatch(r"[A-Za-z0-9._-]{8,64}", id_buscado):
+        return jsonify({"servicio": "pedidos", "error": "X-Request-ID inválido"}), 400
+    try:
+        with conectar() as conn:
+            fila = conn.execute("SELECT " + COLUMNAS + " FROM pedidos WHERE paquete->'peticion'->>'id' = %s",
+                                (id_buscado,)).fetchone()
+    except psycopg.Error:
+        return jsonify({"servicio": "pedidos", "error": "la base de datos no está disponible"}), 503
+    if fila is None:
+        return jsonify({"servicio": "pedidos",
+                        "error": "ningún pedido se creó con ese X-Request-ID"}), 404
+    return jsonify(con_siguientes(fila))
+
+
 @app.post("/pedidos")
 def crear():
     cuerpo = request.get_json(silent=True)
     if not isinstance(cuerpo, dict):
         return jsonify({"servicio": "pedidos", "error": "el cuerpo debe ser JSON"}), 400
 
-    recorrido = ["gateway recibió la petición", "pedidos recibió el paquete"]
+    recorrido = Recorrido(["gateway recibió la petición", "pedidos recibió el paquete"])
     # Sesión OPCIONAL: sin sesión se puede crear igual (la página del gateway); con sesión, el
     # pedido queda a nombre de esa cuenta. Un token vencido sí se avisa (401) para no perder el dueño.
     usuario, error_sesion = auth.quien()
@@ -746,6 +811,8 @@ def crear():
 
     # 0.8) Clima: si viene "auto" (o no viene), se consulta el pronóstico a la hora de salida.
     paquete.pop("clima_info", None)  # el origen del clima lo decide pedidos, no el cliente
+    for campo in ("traza", "decision", "peticion"):   # esto lo escribe pedidos, nunca el cliente
+        paquete.pop(campo, None)
     if paquete["clima"] == "auto":
         clima, info, nota = consultar_clima(paquete.get("destino"), paquete["hora_salida"])
         recorrido.append(nota)
@@ -781,7 +848,9 @@ def crear():
         # Sin distancia no se le puede preguntar al modelo: plan B directo.
         pedido = {"folio": nuevo_folio(), "medio": MEDIO_POR_DEFECTO, "modelo": modelo,
                   "motivo": "no se pudo medir la distancia; se asignó el medio por defecto",
-                  "plan_b": True, "alternativas": [MEDIO_POR_DEFECTO]}
+                  "plan_b": True, "alternativas": [MEDIO_POR_DEFECTO],
+                  "decision": {"modelo": modelo, "plan_b": True,
+                               "razon": "no se pudo medir la distancia"}}
         recorrido.append("sin distancia no se consulta al modelo → plan B")
         codigo = 503
     else:
@@ -830,6 +899,14 @@ def crear():
             recorrido.append(f"compensación FALLÓ: {pedido['vehiculo']} quedó apartado sin pedido")
             id_peticion.log(f"INCONSISTENCIA: {pedido['vehiculo']} apartado para {pedido['folio']}, que no existe")
 
+    # Lo que el front muestra en "Cómo se calculó": cada paso con su hora, la decisión del
+    # modelo y con qué IDs se puede rastrear la petición (X-Request-ID en los logs).
+    paquete["traza"] = recorrido.traza() + [{
+        "texto": "pedidos guardó el pedido en la base", "servicio": "pedidos",
+        "ms": round((time.perf_counter() - recorrido.inicio) * 1000),
+        "hora": datetime.now(MEXICO).strftime("%H:%M:%S")}]
+    paquete["decision"] = pedido.get("decision")
+    paquete["peticion"] = {"id": g.get("id_peticion"), "idempotency_key": clave}
     try:
         guardado = guardar(pedido, paquete, clave, huella, usuario)
     except psycopg.errors.UniqueViolation:
