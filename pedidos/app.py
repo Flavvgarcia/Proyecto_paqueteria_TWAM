@@ -15,6 +15,7 @@ GET  /operador -> comprueba que la credencial sea de admin (clave de operador o 
 GET  /repartidor/<vehiculo> -> (admin, o el repartidor de ese vehículo) paradas en orden + el tramo que sigue
 GET  /mis-pedidos -> (con sesión) los pedidos que creó esa cuenta
 GET  /peticiones/<X-Request-ID> -> (admin) el pedido que creó esa petición, con su traza
+GET  /sistema    -> (admin) salud de los 7 servicios y cuánto tarda cada uno
 Usuarios y sesiones (auth.py): POST /auth/login, POST /auth/registro, GET /auth/yo, POST /auth/logout,
                                GET/POST /usuarios, PATCH /usuarios/<id> (solo admin)
 GET  /metricas?dias=14 -> números del dashboard: pedidos por día, estado, medio, motor, clima, ingresos, flota
@@ -24,6 +25,7 @@ import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -48,6 +50,7 @@ RECOMENDAR_URL = os.environ.get("RECOMENDAR_URL", "http://localhost:8002")
 RUTAS_URL = os.environ.get("RUTAS_URL", "http://localhost:8003")
 CLIMA_URL = os.environ.get("CLIMA_URL", "http://localhost:8004")
 FLOTA_URL = os.environ.get("FLOTA_URL", "http://localhost:8005")
+ASISTENTE_URL = os.environ.get("ASISTENTE_URL", "http://localhost:8006")
 # Si no se puede saber el clima, se asume lluvia: es lo prudente (así el dron no vuela
 # con un clima que nadie revisó). Queda marcado como "supuesto" en el pedido.
 CLIMA_SI_FALLA = "lluvia"
@@ -748,6 +751,49 @@ def cambiar_estado(folio):
     if otros:
         respuesta["salieron_con"] = otros
     return jsonify(respuesta)
+
+
+def tomar_pulso(nombre, url):
+    """Llama a GET /salud de un servicio y mide cuánto tardó. Nunca lanza: si no responde,
+    lo dice en el resultado (para eso es el panel)."""
+    inicio = time.perf_counter()
+    try:
+        r = requests.get(f"{url}/salud", timeout=3)
+        ms = round((time.perf_counter() - inicio) * 1000)
+        cuerpo = leer_json(r)
+        estado = "ok" if r.status_code == 200 and cuerpo.get("estado", "ok") == "ok" else "con problemas"
+        return {"servicio": nombre, "estado": estado, "http": r.status_code, "ms": ms, "detalle": cuerpo}
+    except requests.RequestException as e:
+        ms = round((time.perf_counter() - inicio) * 1000)
+        return {"servicio": nombre, "estado": "no responde", "http": None, "ms": ms,
+                "detalle": {"error": type(e).__name__}}
+
+
+@app.get("/sistema")
+def sistema():
+    """Salud de todos los servicios en una sola respuesta (solo admin), para el panel Sistema
+    del front. Se consultan en paralelo: tarda lo que tarde el más lento (máximo 3 s)."""
+    _, error = auth.requerir("admin")
+    if error:
+        return error
+    destinos = {"recomendar": RECOMENDAR_URL, "rutas": RUTAS_URL, "clima": CLIMA_URL,
+                "flota": FLOTA_URL, "asistente": ASISTENTE_URL}
+    with ThreadPoolExecutor(max_workers=len(destinos)) as grupo:
+        otros = list(grupo.map(lambda par: tomar_pulso(*par), destinos.items()))
+    # pedidos se revisa a sí mismo (su base) y el gateway está vivo: por él llegó esta petición.
+    inicio = time.perf_counter()
+    try:
+        with conectar() as conn:
+            conn.execute("SELECT 1")
+        base = "ok"
+    except psycopg.Error:
+        base = "no responde"
+    propio = {"servicio": "pedidos", "estado": "ok" if base == "ok" else "con problemas", "http": 200,
+              "ms": round((time.perf_counter() - inicio) * 1000), "detalle": {"base_de_datos": base}}
+    gateway = {"servicio": "gateway", "estado": "ok", "http": 200, "ms": 0,
+               "detalle": {"nota": "esta petición pasó por él"}}
+    return jsonify({"servicio": "pedidos", "hora": datetime.now(MEXICO).strftime("%Y-%m-%d %H:%M:%S"),
+                    "servicios": [gateway, propio] + otros})
 
 
 @app.get("/peticiones/<id_buscado>")

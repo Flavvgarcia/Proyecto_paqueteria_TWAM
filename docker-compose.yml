@@ -80,6 +80,7 @@ services:
       RUTAS_URL: http://rutas:8003
       CLIMA_URL: http://clima:8004
       FLOTA_URL: http://flota:8005
+      ASISTENTE_URL: http://asistente:8006
       POSTGRES_HOST: db-pedidos
       POSTGRES_DB: ${POSTGRES_DB:-pedidos}
       POSTGRES_USER: ${POSTGRES_USER:-pedidos}
