@@ -86,6 +86,12 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?falta POSTGRES_PASSWORD en el archivo .env}
       # Clave para cambiar estados
       OPERADOR_CLAVE: ${OPERADOR_CLAVE:-}
+      # Primer admin (se crea solo la primera vez, si todavía no hay ningún admin)
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_NOMBRE: ${ADMIN_NOMBRE:-Administrador}
+      # Cuántas horas dura una sesión antes de pedir login otra vez
+      SESION_HORAS: ${SESION_HORAS:-12}
     depends_on:
       rutas:
         condition: service_started
