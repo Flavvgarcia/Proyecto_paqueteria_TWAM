@@ -527,6 +527,7 @@ curl.exe -s http://localhost:8080/repartidor/BICI-01 -H "Authorization: Bearer T
 | `PATCH /pedidos/<folio>` | pedidos | Cambia el estado (`{"estado": "en_camino"}`). **Sesión**, según el rol |
 | `GET /mis-pedidos` | pedidos | Los pedidos que creó la cuenta con sesión |
 | `GET /peticiones/<X-Request-ID>` | pedidos | El pedido que creó esa petición, con su traza. **Admin** |
+| `GET /sistema` | pedidos | Salud de los 7 servicios y cuánto tardó cada uno en contestar. **Admin** |
 | `POST /auth/login` | pedidos | `{"email","password"}` → `{"token","usuario"}` (401 si no coinciden) |
 | `POST /auth/registro` | pedidos | Crea un **cliente** y regresa su token (201; 409 si el correo ya existe) |
 | `GET /auth/yo` · `POST /auth/logout` | pedidos | Quién tiene la sesión · cerrarla |
