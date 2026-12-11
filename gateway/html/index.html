@@ -968,7 +968,7 @@
         mostrarToast("Modo operador activado", true);
         repintarSeguimiento();
       } else {
-        const mensajes = { 403: "Clave incorrecta", 429: "Demasiados intentos. Espera un minuto.",
+        const mensajes = { 401: "Clave incorrecta", 403: "Clave incorrecta", 429: "Demasiados intentos. Espera un minuto.",
                            503: "El servidor no tiene clave de operador configurada (.env)" };
         mostrarToast(mensajes[status] || "No se pudo comprobar la clave (HTTP " + status + ")", false);
       }

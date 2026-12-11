@@ -8,14 +8,17 @@ POST /pedidos  -> (con encabezado opcional Idempotency-Key) mide la distancia re
 GET  /pedidos  -> lista los pedidos guardados (los más recientes primero)
 GET  /pedidos/<folio> -> seguimiento de un pedido
 PATCH /pedidos/<folio> -> cambia el estado: {"estado": "en_camino"} (solo pasos permitidos)
-                          SOLO operadores: encabezado "Authorization: Bearer <OPERADOR_CLAVE>"
+                          con sesión (Authorization: Bearer <token>): admin cualquiera; repartidor
+                          los de SU vehículo (en camino / entregado); cliente cancela los suyos que no han salido
 Cada pedido aparta un vehículo en el servicio FLOTA (saga: si algo falla después, se libera).
-GET  /operador -> comprueba la clave de operador (para el "modo operador" de la página)
-GET  /repartidor/<vehiculo> -> (con clave de operador) paradas del vehículo en orden + el tramo que sigue
+GET  /operador -> comprueba que la credencial sea de admin (clave de operador o sesión de admin)
+GET  /repartidor/<vehiculo> -> (admin, o el repartidor de ese vehículo) paradas en orden + el tramo que sigue
+GET  /mis-pedidos -> (con sesión) los pedidos que creó esa cuenta
+Usuarios y sesiones (auth.py): POST /auth/login, POST /auth/registro, GET /auth/yo, POST /auth/logout,
+                               GET/POST /usuarios, PATCH /usuarios/<id> (solo admin)
 GET  /metricas?dias=14 -> números del dashboard: pedidos por día, estado, medio, motor, clima, ingresos, flota
 """
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -27,6 +30,7 @@ from flask import Flask, jsonify, request
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+import auth
 import id_peticion
 import tarifa
 from validacion import validar
@@ -34,6 +38,7 @@ from validacion import validar
 app = Flask(__name__)
 app.json.ensure_ascii = False  # acentos legibles en curl
 id_peticion.instalar(app, "pedidos")
+app.register_blueprint(auth.auth)   # /auth/... y /usuarios (ver auth.py)
 
 # Dentro de Compose: http://recomendar:8002 (el nombre del servicio es el host).
 RECOMENDAR_URL = os.environ.get("RECOMENDAR_URL", "http://localhost:8002")
@@ -49,29 +54,6 @@ MEDIO_POR_DEFECTO = "camioneta"
 # Si la misma clave llega dos veces (doble clic, reintento por red lenta), NO se crea
 # otro pedido: se regresa el primero.
 CLAVE_VALIDA = re.compile(r"^[A-Za-z0-9-]{8,64}$")
-
-# Clave de operador (del .env). Ver el seguimiento es público; CAMBIAR el estado no.
-# Si no hay clave configurada, nadie puede cambiar estados (seguro por defecto).
-OPERADOR_CLAVE = os.environ.get("OPERADOR_CLAVE", "")
-
-
-def revisar_operador():
-    """None si la petición trae la clave de operador correcta; si no, la respuesta de error.
-      401 = no mandó credencial   403 = la mandó, pero no es válida"""
-    if not OPERADOR_CLAVE:
-        return jsonify({"servicio": "pedidos",
-                        "error": "no hay OPERADOR_CLAVE configurada: el cambio de estado está deshabilitado"}), 503
-    encabezado = request.headers.get("Authorization", "")
-    if not encabezado.startswith("Bearer "):
-        respuesta = jsonify({"servicio": "pedidos", "error": "solo un operador puede hacer esto: falta la clave"})
-        respuesta.headers["WWW-Authenticate"] = "Bearer"
-        return respuesta, 401
-    # compare_digest tarda lo mismo acierte o falle: no deja adivinar la clave letra por letra
-    # midiendo cuánto tarda la respuesta.
-    if not hmac.compare_digest(encabezado[len("Bearer "):].encode(), OPERADOR_CLAVE.encode()):
-        id_peticion.log("intento de operador con clave incorrecta")
-        return jsonify({"servicio": "pedidos", "error": "clave de operador incorrecta"}), 403
-    return None
 
 # Datos de conexión a la base. En Compose, POSTGRES_HOST vale "db-pedidos".
 # La contraseña NO tiene valor por defecto en el código: viene del .env (vía Compose).
@@ -96,9 +78,15 @@ TRANSICIONES = {
     "cancelado": [],
 }
 
-# Un evento del historial: {"estado": ..., "fecha": "2026-11-22 20:30:00"} (hora de México).
+# Un evento del historial: {"estado": ..., "fecha": "2026-11-22 20:30:00", "por": "Ana (repartidor)"}
+# (hora de México). "por" = quién hizo el cambio (null en los eventos viejos y si no hubo sesión).
 EVENTO = """jsonb_build_object('estado', %s::text, 'fecha',
-    to_char(now() AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD HH24:MI:SS'))"""
+    to_char(now() AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD HH24:MI:SS'), 'por', %s::text)"""
+
+
+def firma(usuario):
+    """Cómo aparece en el historial quién hizo un cambio."""
+    return f"{usuario['nombre']} ({usuario['rol']})" if usuario else None
 
 # La distancia vive dentro del paquete (JSONB): "->" la saca tal cual (número o null).
 COLUMNAS = """folio, medio, motivo, modelo, plan_b, estado, plan, historial, tarifa, vehiculo,
@@ -111,6 +99,9 @@ COLUMNAS = """folio, medio, motivo, modelo, plan_b, estado, plan, historial, tar
 def conectar():
     """Abre una conexión nueva. Devuelve las filas como diccionarios."""
     return psycopg.connect(**CONEXION, row_factory=dict_row, connect_timeout=3)
+
+
+auth.configurar(conectar)
 
 
 def crear_tabla():
@@ -144,28 +135,31 @@ def crear_tabla():
         conn.execute("ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS huella CHAR(64)")
         # Historial de estados. A los pedidos viejos se les pone su registro con la fecha original.
         conn.execute("ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS historial JSONB NOT NULL DEFAULT '[]'")
+        # Quién creó el pedido (la cuenta con sesión al crearlo; NULL si se creó sin sesión).
+        conn.execute("ALTER TABLE pedidos ADD COLUMN IF NOT EXISTS usuario_id INTEGER")
         conn.execute("""
             UPDATE pedidos SET historial = jsonb_build_array(jsonb_build_object(
                 'estado', 'registrado',
                 'fecha', to_char(creado_en AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD HH24:MI:SS')))
             WHERE historial = '[]'
         """)
+        auth.crear_tablas(conn)   # usuarios y sesiones (y el primer admin, si viene en el .env)
 
 
-def guardar(pedido, paquete, clave=None, huella=None):
+def guardar(pedido, paquete, clave=None, huella=None, usuario=None):
     """Inserta el pedido y lo devuelve tal como quedó en la base.
     Si la clave de idempotencia ya existe, la base lanza UniqueViolation."""
     with conectar() as conn:
         return conn.execute(
             """
             INSERT INTO pedidos (folio, medio, motivo, modelo, plan_b, paquete, plan, historial,
-                                 clave_idempotencia, huella, tarifa, vehiculo)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, jsonb_build_array(""" + EVENTO + """), %s, %s, %s, %s)
+                                 clave_idempotencia, huella, tarifa, vehiculo, usuario_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, jsonb_build_array(""" + EVENTO + """), %s, %s, %s, %s, %s)
             RETURNING """ + COLUMNAS,
             (pedido["folio"], pedido["medio"], pedido["motivo"], pedido["modelo"],
              pedido["plan_b"], Jsonb(paquete), Jsonb(pedido["plan"]) if pedido["plan"] else None,
-             "registrado", clave, huella, Jsonb(pedido["tarifa"]) if pedido["tarifa"] else None,
-             pedido["vehiculo"]),
+             "registrado", firma(usuario), clave, huella, Jsonb(pedido["tarifa"]) if pedido["tarifa"] else None,
+             pedido["vehiculo"], usuario.get("id") if usuario else None),
         ).fetchone()
 
 
@@ -489,9 +483,30 @@ def metricas():
 
 @app.get("/operador")
 def operador():
-    """La página la usa para saber si la clave que escribió el operador es buena."""
-    error = revisar_operador()
-    return error or jsonify({"servicio": "pedidos", "operador": True})
+    """La página la usa para saber si la clave que escribió el operador es buena.
+    También vale una sesión de admin."""
+    usuario, error = auth.requerir("admin")
+    return error or jsonify({"servicio": "pedidos", "operador": True, "usuario": usuario})
+
+
+@app.get("/mis-pedidos")
+def mis_pedidos():
+    """Los pedidos que creó la cuenta con sesión (para la vista del cliente)."""
+    usuario, error = auth.requerir()
+    if error:
+        return error
+    if not usuario.get("id"):   # la clave de operador no es una cuenta: no tiene pedidos propios
+        return jsonify([])
+    try:
+        with conectar() as conn:
+            filas = conn.execute("SELECT " + COLUMNAS + " FROM pedidos WHERE usuario_id = %s "
+                                 "ORDER BY pedidos.creado_en DESC LIMIT 100", (usuario["id"],)).fetchall()
+    except psycopg.Error:
+        return jsonify({"servicio": "pedidos", "error": "la base de datos no está disponible"}), 503
+    for fila in filas:
+        if fila["plan"]:
+            fila["plan"].pop("trazo", None)
+    return jsonify([con_siguientes(f) for f in filas])
 
 
 @app.get("/repartidor/<clave>")
@@ -499,10 +514,12 @@ def repartidor(clave):
     """Vista del repartidor (SOLO con clave de operador): las paradas de SU vehículo en orden,
     con los datos de cada pedido, y el tramo que sigue (de donde está a la próxima parada).
     ?motor=dijkstra (por defecto) u ors: con qué se calcula ese tramo."""
-    error = revisar_operador()
+    usuario, error = auth.requerir("admin", "repartidor")
     if error:
         return error
     clave = clave.strip().upper()
+    if usuario["rol"] == "repartidor" and usuario["vehiculo"] != clave:
+        return jsonify({"servicio": "pedidos", "error": f"solo puedes ver la ruta de tu vehículo ({usuario['vehiculo']})"}), 403
     motor = request.args.get("motor", "dijkstra")
     if motor not in ("ors", "dijkstra"):
         return jsonify({"servicio": "pedidos", "error": "motor debe ser ors o dijkstra"}), 400
@@ -588,7 +605,7 @@ def repartidor(clave):
 
 @app.patch("/pedidos/<folio>")
 def cambiar_estado(folio):
-    error = revisar_operador()
+    usuario, error = auth.requerir("admin", "repartidor", "cliente")
     if error:
         return error
     folio = folio.strip().upper()
@@ -599,13 +616,22 @@ def cambiar_estado(folio):
                         "estados": list(TRANSICIONES)}), 400
     try:
         with conectar() as conn:
-            fila = conn.execute("SELECT estado, medio, vehiculo, paquete FROM pedidos WHERE folio = %s",
+            fila = conn.execute("SELECT estado, medio, vehiculo, paquete, usuario_id FROM pedidos WHERE folio = %s",
                                 (folio,)).fetchone()
     except psycopg.Error:
         return jsonify({"servicio": "pedidos", "error": "la base de datos no está disponible"}), 503
     if fila is None:
         return jsonify({"servicio": "pedidos", "error": f"no existe el folio {folio}"}), 404
     actual = fila["estado"]
+    # Quién puede hacer qué (además de que el paso sea válido):
+    if usuario["rol"] == "repartidor" and (fila["vehiculo"] != usuario["vehiculo"]
+                                           or nuevo not in ("en_camino", "entregado")):
+        return jsonify({"servicio": "pedidos",
+                        "error": "un repartidor solo marca en camino o entregado los pedidos de su vehículo"}), 403
+    if usuario["rol"] == "cliente" and (fila["usuario_id"] != usuario["id"] or nuevo != "cancelado"
+                                        or actual != "registrado"):
+        return jsonify({"servicio": "pedidos",
+                        "error": "solo puedes cancelar tus propios pedidos, y antes de que salgan"}), 403
     if nuevo not in TRANSICIONES.get(actual, []):
         # 409 Conflict: la petición es válida, pero choca con el estado actual del pedido.
         return jsonify({"servicio": "pedidos", "estado": actual,
@@ -654,13 +680,13 @@ def cambiar_estado(folio):
             pedido = conn.execute(
                 "UPDATE pedidos SET estado = %s, vehiculo = %s, historial = historial || jsonb_build_array("
                 + EVENTO + ") WHERE folio = %s AND estado = %s RETURNING " + COLUMNAS,
-                (nuevo, vehiculo, nuevo, folio, actual),
+                (nuevo, vehiculo, nuevo, firma(usuario), folio, actual),
             ).fetchone()
             # Los demás pedidos del vehículo que salió (en la MISMA transacción: o todos o ninguno).
             otros = [] if not pedido else [r["folio"] for r in conn.execute(
                 "UPDATE pedidos SET estado = %s, historial = historial || jsonb_build_array(" + EVENTO + ") "
                 "WHERE folio = ANY(%s) AND folio <> %s AND estado = 'registrado' RETURNING folio",
-                (nuevo, nuevo, folios, folio))]
+                (nuevo, nuevo, firma(usuario), folios, folio))]
         error = None if pedido else (
             jsonify({"servicio": "pedidos", "error": "el pedido cambió mientras tanto; vuelve a consultarlo"}), 409)
     except psycopg.Error:
@@ -671,7 +697,8 @@ def cambiar_estado(folio):
             llamar_flota(*paso)
         id_peticion.log(f"folio={folio}: no se guardó {nuevo}; flota compensada ({len(deshacer)} paso(s))")
         return error
-    id_peticion.log(f"folio={folio} cambió de {actual} a {nuevo}" + (f" ({vehiculo})" if vehiculo else "")
+    id_peticion.log(f"folio={folio} cambió de {actual} a {nuevo} por {firma(usuario)}"
+                    + (f" ({vehiculo})" if vehiculo else "")
                     + (f"; salieron con él: {', '.join(otros)}" if otros else ""))
     respuesta = con_siguientes(pedido)
     if otros:
@@ -686,6 +713,11 @@ def crear():
         return jsonify({"servicio": "pedidos", "error": "el cuerpo debe ser JSON"}), 400
 
     recorrido = ["gateway recibió la petición", "pedidos recibió el paquete"]
+    # Sesión OPCIONAL: sin sesión se puede crear igual (la página del gateway); con sesión, el
+    # pedido queda a nombre de esa cuenta. Un token vencido sí se avisa (401) para no perder el dueño.
+    usuario, error_sesion = auth.quien()
+    if error_sesion:
+        return error_sesion
 
     # 0) Validar campo por campo. Con un dato mal no se llama a nadie ni se crea folio.
     paquete, errores = validar(cuerpo)
@@ -799,7 +831,7 @@ def crear():
             id_peticion.log(f"INCONSISTENCIA: {pedido['vehiculo']} apartado para {pedido['folio']}, que no existe")
 
     try:
-        guardado = guardar(pedido, paquete, clave, huella)
+        guardado = guardar(pedido, paquete, clave, huella, usuario)
     except psycopg.errors.UniqueViolation:
         # Dos peticiones con la misma clave llegaron al mismo tiempo y la otra guardó primero:
         # la base no dejó duplicar. Se regresa el pedido que sí se guardó.
