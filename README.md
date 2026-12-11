@@ -94,7 +94,10 @@ Copy-Item .env.example .env
 |---|---|---|
 | `POSTGRES_PASSWORD` | **Sí** | Contraseña de las dos bases (pedidos y flota). Sin ella, Compose no arranca |
 | `POSTGRES_DB`, `POSTGRES_USER` | No (`pedidos`) | Nombre de la base de pedidos y de su usuario |
-| `OPERADOR_CLAVE` | No | Clave para cambiar estados y entrar a la vista del repartidor. Vacía = nadie puede |
+| `OPERADOR_CLAVE` | No | Clave maestra (cuenta como admin). La usan `index.html` y `repartidor.html`. Vacía = desactivada |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | No | Primer administrador: se crea al arrancar si todavía no hay ninguno (contraseña de 8+ caracteres) |
+| `ADMIN_NOMBRE` | No (`Administrador`) | Nombre de ese administrador |
+| `SESION_HORAS` | No (`12`) | Cuánto dura una sesión antes de pedir login otra vez |
 | `ORS_API_KEY` | No | Clave de OpenRouteService |
 | `ALMACEN_LAT`, `ALMACEN_LNG` | No | Punto de salida. Por defecto, el TecNM Morelia (19.7229386, -101.1858201) |
 | `DESVIO_MAX_KM` | No (`3`) | Cuántos km extra se acepta desviar un vehículo para sumarle un pedido |
@@ -181,8 +184,17 @@ registrado ──► en_camino ──► entregado
      └──────────────┴──► cancelado
 ```
 
-- **Solo un operador** puede cambiar estados: `Authorization: Bearer <OPERADOR_CLAVE>`. Sin la clave
-  responde 401 y con una clave mala, 403. El seguimiento (`GET`) es público.
+- Cambiar estados pide sesión (`Authorization: Bearer <token>`); sin ella o con un token vencido responde 401.
+  Qué puede cada rol (si no, 403):
+
+  | Rol | Puede |
+  |---|---|
+  | admin (o la `OPERADOR_CLAVE`) | cualquier cambio válido |
+  | repartidor | `en_camino` y `entregado`, solo en pedidos de **su** vehículo |
+  | cliente | `cancelado`, solo en **sus** pedidos y mientras sigan `registrado` |
+
+  El seguimiento (`GET`) es público.
+- Cada evento del historial guarda **quién** lo hizo: `"por": "María (repartidor)"`.
 - Cualquier otro cambio responde **409 Conflict** (por ejemplo, de `entregado` a `registrado`).
 - Pasar un pedido a `en_camino` **despacha su vehículo completo**: todos los pedidos que lleva pasan a `en_camino`.
 - Cada cambio se guarda en `historial` con su fecha (hora de México).
@@ -321,6 +333,36 @@ total = (banderazo + km × precio_km + extras) × prioridad  +  seguro
 
 Se guarda con su desglose: si cambian los precios, los pedidos viejos conservan lo que se les cotizó.
 
+## Usuarios y sesiones
+
+Viven en la base de pedidos (`pedidos/auth.py`), en dos tablas que se crean solas al arrancar:
+
+- **`usuarios`**: nombre, correo (único, sin importar mayúsculas), teléfono, rol (`admin`, `repartidor`,
+  `cliente`), vehículo (obligatorio para repartidor, y un vehículo solo puede tener un repartidor activo)
+  y la contraseña **cifrada** con scrypt (`werkzeug.security`). La contraseña nunca se guarda ni se regresa.
+- **`sesiones`**: al iniciar sesión se genera un token aleatorio (`secrets.token_urlsafe(32)`).
+  Al cliente se le da el token; en la base solo queda su **SHA-256** y la fecha en que vence
+  (`SESION_HORAS`). Si alguien lee la base, no puede usar esos hashes para entrar.
+
+Cómo se protege el login:
+
+- El error es el mismo si el correo no existe o si la contraseña está mal ("Correo o contraseña
+  incorrectos"), y cuando el correo no existe se compara contra un hash falso para que tarde lo mismo.
+  Así no se puede averiguar qué correos están registrados.
+- El gateway limita `/auth/login` y `/auth/registro` a 10 por minuto por IP (ráfaga de 5).
+- Desactivar a un usuario o cambiarle la contraseña cierra todas sus sesiones.
+
+Cómo se crean las cuentas:
+
+- **Clientes:** solos, con `POST /auth/registro` (siempre crea `cliente`, aunque manden otro rol).
+- **Primer admin:** pon `ADMIN_EMAIL` y `ADMIN_PASSWORD` en el `.env` y levanta `pedidos`, o desde la terminal:
+  ```powershell
+  docker compose exec pedidos python crear_usuario.py --rol admin --nombre "Seth" --email tu@correo.mx
+  ```
+  Pide la contraseña sin mostrarla. Si el correo ya existe, le **restablece** la contraseña (sirve
+  para "olvidé mi contraseña").
+- **Repartidores y otros admins:** el admin con `POST /usuarios` (o el mismo `crear_usuario.py --rol repartidor --vehiculo MOTO-01`).
+
 ## Idempotencia, ID de petición y seguridad
 
 - **Idempotency-Key:** la página manda un UUID por cada intento de crear un pedido. Si la misma clave
@@ -331,13 +373,14 @@ Se guarda con su desglose: si cambian los precios, los pedidos viejos conservan 
   ```powershell
   docker compose logs | Select-String "ID_QUE_SALE_EN_LA_PAGINA"
   ```
-- **Clave de operador:** se compara con `hmac.compare_digest`, que tarda lo mismo acierte o falle.
+- **Clave de operador y tokens:** se comparan con `hmac.compare_digest` / por hash, que tarda lo mismo acierte o falle.
 - **Límites del gateway** (por IP):
 
   | Qué | Límite |
   |---|---|
   | cambiar estado (`PATCH`) | 30/min |
   | comprobar la clave (`/operador`) | 10/min |
+  | login y registro (`/auth/login`, `/auth/registro`) | 10/min (ráfaga de 5) |
   | vista del repartidor | 60/min |
 
   Al pasarse responde 429.
@@ -462,9 +505,14 @@ curl.exe -s http://localhost:8080/repartidor/BICI-01 -H "Authorization: Bearer T
 | `POST /pedidos` | pedidos | Pedido creado (201), plan B (503) o datos inválidos (400). Acepta `Idempotency-Key` |
 | `GET /pedidos` | pedidos | Últimos 50 pedidos |
 | `GET /pedidos/<folio>` | pedidos | Seguimiento: estado, historial, distancia, plan, vehículo y parada (404 si no existe) |
-| `PATCH /pedidos/<folio>` | pedidos | Cambia el estado (`{"estado": "en_camino"}`). **Operador** |
-| `GET /operador` | pedidos | Comprueba la clave de operador |
-| `GET /repartidor/<vehículo>?motor=dijkstra` | pedidos | Paradas del vehículo en orden y el tramo actual. **Operador** |
+| `PATCH /pedidos/<folio>` | pedidos | Cambia el estado (`{"estado": "en_camino"}`). **Sesión**, según el rol |
+| `GET /mis-pedidos` | pedidos | Los pedidos que creó la cuenta con sesión |
+| `POST /auth/login` | pedidos | `{"email","password"}` → `{"token","usuario"}` (401 si no coinciden) |
+| `POST /auth/registro` | pedidos | Crea un **cliente** y regresa su token (201; 409 si el correo ya existe) |
+| `GET /auth/yo` · `POST /auth/logout` | pedidos | Quién tiene la sesión · cerrarla |
+| `GET/POST /usuarios`, `PATCH /usuarios/<id>` | pedidos | Listar, crear y editar usuarios. **Admin** |
+| `GET /operador` | pedidos | Comprueba la clave de operador o la sesión de admin |
+| `GET /repartidor/<vehículo>?motor=dijkstra` | pedidos | Paradas del vehículo en orden y el tramo actual. **Admin o el repartidor de ese vehículo** |
 | `GET /metricas?dias=14` | pedidos | Números del dashboard: por día, estado, medio, motor, clima, ingresos, flota |
 | `GET /flota` | flota → `/vehiculos` | Inventario: cada vehículo con sus paradas y ocupación (solo lectura) |
 | `GET /clima?hora=15` | clima | Clima a esa hora en el almacén (o en `&lat=..&lng=..`) |
@@ -571,6 +619,8 @@ gateway/
   html/metricas.html        dashboard de métricas
 pedidos/
   app.py                    API de pedidos (orquesta a los demás)
+  auth.py                   usuarios, roles y sesiones (/auth, /usuarios)
+  crear_usuario.py          crea un usuario o le restablece la contraseña desde la terminal
   validacion.py             reglas de cada campo
   tarifa.py                 fórmula y precios
 recomendar/
