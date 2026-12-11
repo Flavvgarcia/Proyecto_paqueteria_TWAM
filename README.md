@@ -349,6 +349,9 @@ Al crear un pedido, `pedidos` guarda junto con él (dentro de `paquete`) tres co
 - **`peticion`**: el `X-Request-ID` y la `Idempotency-Key` con que se creó. Con el ID se busca el pedido
   (`GET /peticiones/<id>`) o se siguen sus logs (`docker compose logs | Select-String "<id>"`).
 
+Además, `GET /pedidos` y `GET /pedidos/<folio>` regresan **`paquete`**: los datos tal como se validaron
+(peso, medidas, volumen, frágil, refrigerado, valor declarado, prioridad, zona, tráfico, hora de salida y destino).
+
 El cliente no puede mandar estos campos: si vienen en el cuerpo, se ignoran. Los pedidos creados
 antes de este cambio no los tienen (llegan como `null`).
 

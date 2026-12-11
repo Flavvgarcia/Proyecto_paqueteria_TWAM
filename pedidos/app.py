@@ -100,6 +100,9 @@ COLUMNAS = """folio, medio, motivo, modelo, plan_b, estado, plan, historial, tar
     paquete->>'clima' AS clima, paquete->'clima_info' AS clima_info,
     COALESCE(paquete->>'motor', 'ors') AS motor,
     paquete->'traza' AS traza, paquete->'decision' AS decision, paquete->'peticion' AS peticion,
+    -- Los datos del paquete tal como se validaron (peso, medidas, frágil, refrigerado, valor, zona,
+    -- tráfico, hora de salida, destino...). Sin la traza ni la decisión, que ya van arriba.
+    paquete - 'traza' - 'decision' - 'peticion' - 'clima_info' AS paquete,
     to_char(creado_en AT TIME ZONE 'America/Mexico_City', 'YYYY-MM-DD HH24:MI:SS') AS creado_en"""
 
 
