@@ -98,6 +98,7 @@ Copy-Item .env.example .env
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | No | Primer administrador: se crea al arrancar si todavía no hay ninguno (contraseña de 8+ caracteres) |
 | `ADMIN_NOMBRE` | No (`Administrador`) | Nombre de ese administrador |
 | `SESION_HORAS` | No (`12`) | Cuánto dura una sesión antes de pedir login otra vez |
+| `ADMIN_DESPACHA` | No (`0`) | Con `1`, el admin también puede marcar «en camino» (para demos sin repartidor) |
 | `ORS_API_KEY` | No | Clave de OpenRouteService |
 | `ALMACEN_LAT`, `ALMACEN_LNG` | No | Punto de salida. Por defecto, el TecNM Morelia (19.7229386, -101.1858201) |
 | `DESVIO_MAX_KM` | No (`3`) | Cuántos km extra se acepta desviar un vehículo para sumarle un pedido |
@@ -189,7 +190,8 @@ registrado ──► en_camino ──► entregado
 
   | Rol | Puede |
   |---|---|
-  | admin (o la `OPERADOR_CLAVE`) | cualquier cambio válido |
+  | admin | `entregado` y `cancelado`. **No** marca `en_camino` (salvo con `ADMIN_DESPACHA=1`) |
+  | `OPERADOR_CLAVE` | cualquier cambio válido (la usan las páginas del gateway para simular al repartidor) |
   | repartidor | `en_camino` y `entregado`, solo en pedidos de **su** vehículo |
   | cliente | `cancelado`, solo en **sus** pedidos y mientras sigan `registrado` |
 
@@ -199,6 +201,21 @@ registrado ──► en_camino ──► entregado
 - Pasar un pedido a `en_camino` **despacha su vehículo completo**: todos los pedidos que lleva pasan a `en_camino`.
 - Cada cambio se guarda en `historial` con su fecha (hora de México).
 - `GET` y `PATCH` regresan `siguientes`: a qué estados se puede pasar. La página arma los botones con eso.
+
+## Cola de espera
+
+Si al crear un pedido no hay ningún vehículo con espacio, el pedido **se crea igual** y queda
+**en la cola de espera**: `registrado` sin vehículo. No hay una tabla aparte; la cola son esos pedidos,
+en este orden: primero `express`, luego `mismo_dia`, luego `normal`, y dentro de cada uno el más antiguo.
+
+- **Sale solo:** cada vez que una entrega o una cancelación libera espacio en un vehículo, `pedidos`
+  recorre la cola y le busca vehículo a cada pedido (con su **mismo medio**: la tarifa y la ruta se
+  calcularon con él). La respuesta del `PATCH` dice quiénes salieron (`asignados_de_la_cola`) y la traza
+  de cada uno lo registra.
+- **A mano:** `POST /pedidos/<folio>/asignar` (admin) lo intenta en ese momento.
+- **Seguimiento:** `GET /pedidos/<folio>` trae `en_espera: {"posicion": 2, "de": 5, "medio": "camioneta"}`
+  (la posición entre los que esperan ese medio).
+- Un pedido sin vehículo **no se puede despachar** (409): primero necesita vehículo.
 
 ## Flota: varios pedidos por vehículo
 
@@ -530,6 +547,7 @@ curl.exe -s http://localhost:8080/repartidor/BICI-01 -H "Authorization: Bearer T
 | `PATCH /pedidos/<folio>` | pedidos | Cambia el estado (`{"estado": "en_camino"}`). **Sesión**, según el rol |
 | `GET /mis-pedidos` | pedidos | Los pedidos que creó la cuenta con sesión |
 | `GET /peticiones/<X-Request-ID>` | pedidos | El pedido que creó esa petición, con su traza. **Admin** |
+| `POST /pedidos/<folio>/asignar` | pedidos | Buscarle vehículo ya a un pedido de la cola. **Admin** |
 | `GET /sistema` | pedidos | Salud de los 7 servicios y cuánto tardó cada uno en contestar. **Admin** |
 | `POST /auth/login` | pedidos | `{"email","password"}` → `{"token","usuario"}` (401 si no coinciden) |
 | `POST /auth/registro` | pedidos | Crea un **cliente** y regresa su token (201; 409 si el correo ya existe) |
