@@ -333,6 +333,25 @@ total = (banderazo + km × precio_km + extras) × prioridad  +  seguro
 
 Se guarda con su desglose: si cambian los precios, los pedidos viejos conservan lo que se les cotizó.
 
+## Traza de cada pedido ("cómo se calculó")
+
+Al crear un pedido, `pedidos` guarda junto con él (dentro de `paquete`) tres cosas que regresa
+`GET /pedidos/<folio>`, para que el front muestre cómo se decidió todo:
+
+- **`traza`**: cada paso que se hizo, en orden, con el servicio que lo hizo, los milisegundos desde
+  que llegó la petición y la hora (centro de México):
+  ```json
+  {"texto": "rutas calculó el plan: 13 min (openrouteservice)", "servicio": "rutas", "ms": 115, "hora": "14:52:03"}
+  ```
+  Es la misma lista `recorrido` que regresa el `POST`, pero guardada y con tiempos.
+- **`decision`**: lo que contestó recomendar: modelo, `ranking` (confianza de cada medio),
+  `preferido_por_modelo`, `corregido_por_reglas` y `alternativas`. En plan B: `{"plan_b": true, "razon": ...}`.
+- **`peticion`**: el `X-Request-ID` y la `Idempotency-Key` con que se creó. Con el ID se busca el pedido
+  (`GET /peticiones/<id>`) o se siguen sus logs (`docker compose logs | Select-String "<id>"`).
+
+El cliente no puede mandar estos campos: si vienen en el cuerpo, se ignoran. Los pedidos creados
+antes de este cambio no los tienen (llegan como `null`).
+
 ## Usuarios y sesiones
 
 Viven en la base de pedidos (`pedidos/auth.py`), en dos tablas que se crean solas al arrancar:
@@ -507,6 +526,7 @@ curl.exe -s http://localhost:8080/repartidor/BICI-01 -H "Authorization: Bearer T
 | `GET /pedidos/<folio>` | pedidos | Seguimiento: estado, historial, distancia, plan, vehículo y parada (404 si no existe) |
 | `PATCH /pedidos/<folio>` | pedidos | Cambia el estado (`{"estado": "en_camino"}`). **Sesión**, según el rol |
 | `GET /mis-pedidos` | pedidos | Los pedidos que creó la cuenta con sesión |
+| `GET /peticiones/<X-Request-ID>` | pedidos | El pedido que creó esa petición, con su traza. **Admin** |
 | `POST /auth/login` | pedidos | `{"email","password"}` → `{"token","usuario"}` (401 si no coinciden) |
 | `POST /auth/registro` | pedidos | Crea un **cliente** y regresa su token (201; 409 si el correo ya existe) |
 | `GET /auth/yo` · `POST /auth/logout` | pedidos | Quién tiene la sesión · cerrarla |
