@@ -93,6 +93,7 @@ services:
       ADMIN_NOMBRE: ${ADMIN_NOMBRE:-Administrador}
       # Cuántas horas dura una sesión antes de pedir login otra vez
       SESION_HORAS: ${SESION_HORAS:-12}
+      ADMIN_DESPACHA: ${ADMIN_DESPACHA:-0}
     depends_on:
       rutas:
         condition: service_started
