@@ -1,0 +1,189 @@
+# =============================================================================
+#  LLEVO REPARTIDO EN 4 MÁQUINAS
+# =============================================================================
+#  Cada computadora levanta solo SUS servicios con su perfil. Nadie tiene que borrar
+#  nada: el perfil hace que Docker ignore los bloques de las otras máquinas.
+#
+#    MÁQUINA 1  gateway + pedidos + db-pedidos     docker compose -f docker-compose.distribuido.yml --profile maquina1 up -d --build
+#    MÁQUINA 2  flota + db-flota                   docker compose -f docker-compose.distribuido.yml --profile maquina2 up -d --build
+#    MÁQUINA 3  rutas + clima                      docker compose -f docker-compose.distribuido.yml --profile maquina3 up -d --build
+#    MÁQUINA 4  recomendar + asistente             docker compose -f docker-compose.distribuido.yml --profile maquina4 up -d --build
+#
+#  Antes de levantar, en el .env de CADA máquina (el mismo en las 4):
+#    IP_MAQUINA1=192.168.x.x   (la "Dirección IPv4" que sale en `ipconfig` de cada una)
+#    IP_MAQUINA2=...
+#    IP_MAQUINA3=...
+#    IP_MAQUINA4=...
+#  y además:
+#    MÁQUINA 1 y 2: POSTGRES_PASSWORD           MÁQUINA 1: ADMIN_EMAIL, ADMIN_PASSWORD...
+#    MÁQUINA 3:     ORS_API_KEY (si no, rutas usa el Dijkstra propio)
+#
+#  El front (Flutter) se conecta a la MÁQUINA 1:  URL_BACKEND=http://<IP_MAQUINA1>:8080
+#
+#  ¿Prefieres borrar? También se puede: cada máquina puede quitar los bloques que no
+#  dicen su número. Con los perfiles no hace falta.
+#
+#  Para todo en UNA sola computadora sigue usándose docker-compose.yml (no cambia).
+# =============================================================================
+
+services:
+
+  # ===========================================================================
+  #  MÁQUINA 1 — deja este bloque: gateway, pedidos y su base
+  # ===========================================================================
+
+  # La única puerta hacia afuera. Usa el MISMO gateway/nginx.conf del repo; al arrancar
+  # cambia los destinos de los servicios que viven en otras máquinas por su IP.
+  # pedidos se queda con su nombre porque está en esta misma máquina.
+  gateway:
+    profiles: ["maquina1"]
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./gateway/nginx.conf:/plantilla/nginx.conf:ro
+      - ./gateway/html:/usr/share/nginx/html:ro
+    command:
+      - /bin/sh
+      - -c
+      - >
+        sed
+        -e "s#recomendar:8002;#${IP_MAQUINA4:?falta IP_MAQUINA4 en el .env}:8002;#"
+        -e "s#asistente:8006;#${IP_MAQUINA4}:8006;#"
+        -e "s#rutas:8003;#${IP_MAQUINA3:?falta IP_MAQUINA3 en el .env}:8003;#"
+        -e "s#clima:8004;#${IP_MAQUINA3}:8004;#"
+        -e "s#flota:8005;#${IP_MAQUINA2:?falta IP_MAQUINA2 en el .env}:8005;#"
+        /plantilla/nginx.conf > /etc/nginx/conf.d/default.conf
+        && exec nginx -g 'daemon off;'
+    depends_on:
+      - pedidos
+    restart: on-failure
+
+  pedidos:
+    profiles: ["maquina1"]
+    build: ./pedidos
+    ports:
+      - "8001:8001"        # lo llama el asistente (MÁQUINA 4)
+    environment:
+      RECOMENDAR_URL: http://${IP_MAQUINA4}:8002
+      RUTAS_URL: http://${IP_MAQUINA3}:8003
+      CLIMA_URL: http://${IP_MAQUINA3}:8004
+      FLOTA_URL: http://${IP_MAQUINA2}:8005
+      ASISTENTE_URL: http://${IP_MAQUINA4}:8006
+      POSTGRES_HOST: db-pedidos        # en esta misma máquina
+      POSTGRES_DB: ${POSTGRES_DB:-pedidos}
+      POSTGRES_USER: ${POSTGRES_USER:-pedidos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      OPERADOR_CLAVE: ${OPERADOR_CLAVE:-}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_NOMBRE: ${ADMIN_NOMBRE:-Administrador}
+      SESION_HORAS: ${SESION_HORAS:-12}
+      ADMIN_DESPACHA: ${ADMIN_DESPACHA:-0}
+    depends_on:
+      db-pedidos:
+        condition: service_healthy
+    restart: on-failure
+
+  db-pedidos:
+    profiles: ["maquina1"]
+    image: postgres:16-alpine
+    # Sin "ports": solo la usa pedidos, que está en esta máquina.
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-pedidos}
+      POSTGRES_USER: ${POSTGRES_USER:-pedidos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - datos-pedidos:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      retries: 30
+
+  # ===========================================================================
+  #  MÁQUINA 2 — deja este bloque: flota y su base
+  # ===========================================================================
+
+  flota:
+    profiles: ["maquina2"]
+    build: ./flota
+    ports:
+      - "8005:8005"        # lo llaman pedidos y el gateway (MÁQUINA 1)
+    environment:
+      POSTGRES_HOST: db-flota          # en esta misma máquina
+      POSTGRES_DB: flota
+      POSTGRES_USER: flota
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      RUTAS_URL: http://${IP_MAQUINA3}:8003
+      ALMACEN_LAT: ${ALMACEN_LAT:-}
+      ALMACEN_LNG: ${ALMACEN_LNG:-}
+      DESVIO_MAX_KM: ${DESVIO_MAX_KM:-3}
+    depends_on:
+      db-flota:
+        condition: service_healthy
+    restart: on-failure
+
+  db-flota:
+    profiles: ["maquina2"]
+    image: postgres:16-alpine
+    # Sin "ports": solo la usa flota, que está en esta máquina.
+    environment:
+      POSTGRES_DB: flota
+      POSTGRES_USER: flota
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - datos-flota:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flota -d flota"]
+      interval: 2s
+      retries: 30
+
+  # ===========================================================================
+  #  MÁQUINA 3 — deja este bloque: rutas y clima
+  # ===========================================================================
+
+  rutas:
+    profiles: ["maquina3"]
+    build: ./rutas
+    ports:
+      - "8003:8003"        # lo llaman pedidos, flota y el gateway
+    environment:
+      ORS_API_KEY: ${ORS_API_KEY:-}
+      ALMACEN_LAT: ${ALMACEN_LAT:-}
+      ALMACEN_LNG: ${ALMACEN_LNG:-}
+    restart: on-failure
+
+  clima:
+    profiles: ["maquina3"]
+    build: ./clima
+    ports:
+      - "8004:8004"        # lo llaman pedidos, el asistente y el gateway
+    environment:
+      ALMACEN_LAT: ${ALMACEN_LAT:-}
+      ALMACEN_LNG: ${ALMACEN_LNG:-}
+    restart: on-failure
+
+  # ===========================================================================
+  #  MÁQUINA 4 — deja este bloque: recomendar y asistente
+  # ===========================================================================
+
+  recomendar:
+    profiles: ["maquina4"]
+    build: ./recomendar
+    ports:
+      - "8002:8002"        # lo llaman pedidos y el gateway
+    restart: on-failure
+
+  asistente:
+    profiles: ["maquina4"]
+    build: ./asistente
+    ports:
+      - "8006:8006"        # lo llaman el gateway y pedidos (panel Sistema)
+    environment:
+      PEDIDOS_URL: http://${IP_MAQUINA1:?falta IP_MAQUINA1 en el .env}:8001
+      CLIMA_URL: http://${IP_MAQUINA3}:8004
+    restart: on-failure
+
+volumes:
+  datos-pedidos:
+  datos-flota:
