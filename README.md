@@ -120,6 +120,40 @@ Para apagarlo: `docker compose down`. Los pedidos y la flota se conservan en los
 `datos-pedidos` y `datos-flota`. Con `docker compose down -v` **sí** se borran. Si vas a borrarlos,
 borra los dos juntos para que no queden desincronizados.
 
+### Repartido en 4 máquinas
+
+`docker-compose.distribuido.yml` reparte los servicios en 4 computadoras de la **misma red**.
+Cada una corre el mismo archivo con **su perfil** y solo levanta lo suyo; nadie tiene que borrar nada.
+
+| Máquina | Servicios | Puertos que abre | Comando |
+|---|---|---|---|
+| 1 | gateway, pedidos, db-pedidos | 8080, 8001 | `docker compose -f docker-compose.distribuido.yml --profile maquina1 up -d --build` |
+| 2 | flota, db-flota | 8005 | `... --profile maquina2 up -d --build` |
+| 3 | rutas, clima | 8003, 8004 | `... --profile maquina3 up -d --build` |
+| 4 | recomendar, asistente | 8002, 8006 | `... --profile maquina4 up -d --build` |
+
+1. **Las 4 conectadas a la misma red.** Cada quien saca su IP con `ipconfig` ("Dirección IPv4").
+2. **El mismo `.env` en las 4**, con `IP_MAQUINA1` … `IP_MAQUINA4` (ver `.env.example`). Si falta una,
+   Compose no arranca y dice cuál. `POSTGRES_PASSWORD` la usan la 1 y la 2; `ORS_API_KEY`, la 3.
+   El mapa de calles para Dijkstra (`rutas/grafo/morelia.json.gz`) va en la **máquina 3**.
+3. **Abrir en el firewall** los puertos de esa máquina (PowerShell **como administrador**), por ejemplo en la 3:
+   ```powershell
+   New-NetFirewallRule -DisplayName "Llevo 8003-8004" -Direction Inbound -Protocol TCP -LocalPort 8003,8004 -Action Allow
+   ```
+4. **Levantar en orden:** 3 y 4 primero, luego la 2 y al final la 1 (la 1 llama a todas).
+5. **Probar desde la máquina 1:** `curl.exe http://localhost:8080/salud/rutas` (y `/salud/flota`, etc.),
+   o el panel **Sistema** del front, que muestra si cada servicio responde y cuánto tarda.
+6. **El front** se conecta a la máquina 1: `URL_BACKEND=http://<IP_MAQUINA1>:8080`.
+
+Cómo funciona: los servicios ya se buscan por variables (`RUTAS_URL`, `FLOTA_URL`...), así que solo
+cambian a `http://<IP>:<puerto>`. El gateway usa el mismo `gateway/nginx.conf`; al arrancar, un `sed`
+cambia los destinos de los servicios de otras máquinas por su IP. Cada base vive con su servicio y no se abre a la red.
+
+- Si no se ven entre sí, revisa el firewall. Muchas redes escolares **aíslan** a los equipos entre sí:
+  en ese caso conéctense todos al hotspot de un celular.
+- Con los puertos abiertos, cualquiera en esa red puede llamar a un servicio directamente, sin pasar por
+  el gateway ni sus límites. Es aceptable para una demo en una red de confianza.
+
 ### Mapa de calles (para Dijkstra)
 
 El mapa ya viene en el repositorio: `rutas/grafo/morelia.json.gz` (~1.7 MB). Son las calles de Morelia
